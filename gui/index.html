@@ -1,0 +1,1265 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="chrome">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GHWT_FACTORY // Y2K Skeuomorphic Hardware Deck</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Subtle brushed studio backdrop -->
+  <div class="chassis-shell">
+
+    <!-- ==================== TOP HEADER RACK BAR ==================== -->
+    <header class="rack-unit top-bar">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+
+      <div class="brand-plate">
+        <div class="brand-emblem">
+          <span class="led-dot active pulse" id="serverLed"></span>
+          <span class="embossed-title">GHWT_FACTORY</span>
+          <span class="rev-tag">MK-II // EN · HU EDITION</span>
+        </div>
+        <div class="sub-engraving">LOCAL-FIRST REAPER &amp; GHWT:DE CHARTING WORKSTATION</div>
+      </div>
+
+      <!-- Hardware Telemetry Strip (Nixie / VFD style) -->
+      <div class="telemetry-strip">
+        <div class="nixie-box">
+          <div class="nixie-label">GPU CORE</div>
+          <div class="nixie-val" id="gpuBadge">GTX 1070 · sm_61</div>
+        </div>
+        <div class="nixie-box">
+          <div class="nixie-label">BPM</div>
+          <div class="nixie-digits" id="bpmReadout">---.-</div>
+        </div>
+        <div class="nixie-box">
+          <div class="nixie-label">TIME</div>
+          <div class="nixie-digits" id="timeReadout">00:00</div>
+        </div>
+        <div class="nixie-box">
+          <div class="nixie-label">QA ERR</div>
+          <div class="nixie-digits" id="errReadout">00</div>
+        </div>
+      </div>
+
+      <!-- 3-Skin Y2K Hardware Theme Switcher + Quick Guide -->
+      <div class="skin-bay">
+        <div class="bay-caption">CHASSIS SKIN &amp; HELP</div>
+        <div class="skin-pills" role="group" aria-label="Hardware skin selector">
+          <button class="hw-btn skin-btn active" data-skin="chrome" title="MMD3 Brushed Chrome / Cobalt">CHROME</button>
+          <button class="hw-btn skin-btn" data-skin="obsidian" title="Obsidian Black / Molten Red">OBSIDIAN</button>
+          <button class="hw-btn skin-btn" data-skin="teno" title="Teno OS Industrial Steel / CRT">TENO OS</button>
+          <button class="hw-btn" id="btnLanSync" title="Sync / update a second Windows PC over WiFi/LAN or offline ZIP">&#8644; SYNC PC</button>
+          <button class="hw-btn accent-btn" id="btnQuickGuide" title="How to use GHWT_Factory">? GUIDE</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ==================== MAIN DECK GRID (ORB POD + TELEMETRY + MIXER) ==================== -->
+    <main class="deck-grid">
+
+      <!-- LEFT POD: Iconic Circular Glowing CRT Orb & Transport Ring -->
+      <section class="rack-unit orb-deck" id="dropPod">
+        <span class="screw tl"></span><span class="screw tr"></span>
+        <span class="screw bl"></span><span class="screw br"></span>
+
+        <div class="deck-label-row">
+          <span class="engraved-cap">DECK A // AUDIO ORB &amp; TRANSPORT</span>
+          <div class="deck-pills-wrap">
+            <button type="button" class="status-pill queue-pill" id="queueStatusPill" title="Click to open Job Queue & Log">QUEUE: 0</button>
+            <span class="status-pill" id="jobStatePill">IDLE</span>
+          </div>
+        </div>
+
+        <div class="orb-assembly">
+          <div class="orb-outer-ring">
+            <!-- Glass CRT Orb Canvas (Live Oscilloscope + Drop Zone) -->
+            <div class="orb-viewport" id="orbDropZone" title="Drag & drop audio (.flac/.wav/.mp3) here">
+              <canvas id="orbCanvas" width="240" height="240"></canvas>
+              <div class="orb-scanlines"></div>
+              <div class="orb-glass-glare"></div>
+              <div class="orb-overlay-text">
+                <div class="orb-song-title" id="orbTitle">NO DECK LOADED</div>
+                <div class="orb-song-sub" id="orbSub">DROP AUDIO ANYWHERE ON WINDOW</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Beveled Circular Transport Cluster -->
+          <div class="transport-arc">
+            <button class="hw-round-btn" id="btnPrevSong" title="Previous Song">&#9198;</button>
+            <button class="hw-round-btn primary-transport" id="btnPlayPause" title="Play / Pause Stems">&#9654;</button>
+            <button class="hw-round-btn" id="btnStopAudio" title="Stop Playback">&#9632;</button>
+            <button class="hw-round-btn" id="btnNextSong" title="Next Song">&#9197;</button>
+          </div>
+        </div>
+
+        <!-- Recessed Scrub Bar -->
+        <div class="scrub-track-wrap">
+          <span class="micro-mono" id="scrubCur">00:00</span>
+          <input type="range" id="audioScrub" class="hw-slider horizontal-scrub" min="0" max="1000" value="0" />
+          <span class="micro-mono" id="scrubDur">00:00</span>
+        </div>
+
+        <!-- Primary Pipeline Action Deck -->
+        <div class="action-matrix">
+          <button class="hw-btn action-run" id="btnRunSong" title="Convert selected song into stems, MIDI chart & REAPER project">
+            <span class="led-dot" id="runLed"></span> CONVERT SONG
+          </button>
+          <button class="hw-btn" id="btnRunAll" title="Convert all songs in inbox">CONVERT ALL</button>
+          <button class="hw-btn action-stop" id="btnStopJob" title="Cancel the currently running conversion">STOP JOB</button>
+          <button class="hw-btn" id="btnValidate" title="Check notes.mid for any Guitar Hero MIDI errors">CHECK MIDI</button>
+          <button class="hw-btn accent-btn" id="btnOpenReaper" title="Open the finished .rpp project directly in REAPER">OPEN REAPER</button>
+          <button class="hw-btn" id="btnOpenFolder" title="Open output folder in Explorer and list all files">OPEN FOLDER</button>
+        </div>
+
+        <!-- Pipeline Mode Toggles -->
+        <div class="mini-toggle-bar">
+          <label class="hw-toggle-item" title="Redo all 6 steps from scratch (even finished ones)">
+            <input type="checkbox" id="chkForce" />
+            <span class="toggle-housing"><span class="toggle-bat"></span></span>
+            <span class="toggle-lbl">REBUILD ALL</span>
+          </label>
+          <label class="hw-toggle-item" title="Fast preview mode: skips heavy GPU AI models">
+            <input type="checkbox" id="chkSkipGpu" />
+            <span class="toggle-housing"><span class="toggle-bat"></span></span>
+            <span class="toggle-lbl">FAST CPU</span>
+          </label>
+          <button class="hw-btn mini-btn" id="btnRefresh" title="Refresh song list">&#8635; SYNC</button>
+        </div>
+      </section>
+
+      <!-- CENTER-TOP: Curved MMD3 LCD + 6-Stage Patchbay + Rotary Config Knobs -->
+      <div class="center-column">
+
+        <!-- Curved LCD Display & Spectrum Analyzer -->
+        <section class="rack-unit lcd-module">
+          <span class="screw tl"></span><span class="screw tr"></span>
+          <span class="screw bl"></span><span class="screw br"></span>
+
+          <div class="lcd-bezel">
+            <div class="lcd-screen">
+              <div class="lcd-top-row">
+                <span class="lcd-tag" id="lcdMetaTag">GHWT:DE // 480 TPB // EN · HU VOCALS</span>
+                <span class="lcd-flags" id="lcdFlags">INT8 · 44.1kHz · 16-BIT</span>
+              </div>
+              <div class="lcd-main-row">
+                <div class="lcd-marquee-wrap">
+                  <div class="lcd-track-name" id="lcdTrackName">READY — SELECT A SONG OR DROP AUDIO INTO INBOX</div>
+                  <div class="lcd-track-sub" id="lcdTrackSub">DEMUCS htdemucs_6s · WHISPER AUTO/EN/HU · LIBROSA pYIN · REAPER RPP</div>
+                </div>
+                <canvas id="specCanvas" width="220" height="58"></canvas>
+              </div>
+              <div class="lcd-karaoke-line" id="lcdKaraokeLine">&#9834; LYRICS READY — PRESS PLAY TO FOLLOW VOCAL PHRASES</div>
+              <div class="lcd-vfd-line" id="vfdStatusLine">&gt; SYSTEM ONLINE // 100% LOCAL GPU — ZERO TOKENS REQUIRED</div>
+              <div class="lcd-progress-track" title="Song conversion progress">
+                <div class="lcd-progress-fill" id="lcdProgressFill" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6-Stage Modular Patchbay with Braided SVG Cables -->
+          <div class="patchbay-panel">
+            <div class="patchbay-header">
+              <span class="engraved-cap">PIPELINE PATCHBAY // CRASH-RESUMABLE MANIFEST</span>
+              <span class="micro-mono" id="stageCounter">0 / 6 STAGES</span>
+            </div>
+            <div class="patchbay-sockets" id="patchbaySockets">
+              <svg class="patch-cables-svg" viewBox="0 0 600 44" preserveAspectRatio="none" aria-hidden="true">
+                <path class="cable-path" id="cable-0" d="M 50 10 C 80 42, 120 42, 150 10" />
+                <path class="cable-path" id="cable-1" d="M 150 10 C 180 42, 220 42, 250 10" />
+                <path class="cable-path" id="cable-2" d="M 250 10 C 280 42, 320 42, 350 10" />
+                <path class="cable-path" id="cable-3" d="M 350 10 C 380 42, 420 42, 450 10" />
+                <path class="cable-path" id="cable-4" d="M 450 10 C 480 42, 520 42, 550 10" />
+              </svg>
+              <div class="socket-node" data-stage="00_intake">
+                <span class="led-dot"></span>
+                <div class="jack-ring"><div class="jack-hole"></div></div>
+                <span class="socket-lbl">00 INTAKE</span>
+              </div>
+              <div class="socket-node" data-stage="01_stems_and_tempo">
+                <span class="led-dot"></span>
+                <div class="jack-ring"><div class="jack-hole"></div></div>
+                <span class="socket-lbl">01 STEMS</span>
+              </div>
+              <div class="socket-node" data-stage="02_chart_instruments">
+                <span class="led-dot"></span>
+                <div class="jack-ring"><div class="jack-hole"></div></div>
+                <span class="socket-lbl">02 INSTR</span>
+              </div>
+              <div class="socket-node" data-stage="03_chart_vocals">
+                <span class="led-dot"></span>
+                <div class="jack-ring"><div class="jack-hole"></div></div>
+                <span class="socket-lbl">03 VOCALS</span>
+              </div>
+              <div class="socket-node" data-stage="04_merge_and_validate">
+                <span class="led-dot"></span>
+                <div class="jack-ring"><div class="jack-hole"></div></div>
+                <span class="socket-lbl">04 MERGE</span>
+              </div>
+              <div class="socket-node" data-stage="05_build_reaper">
+                <span class="led-dot"></span>
+                <div class="jack-ring"><div class="jack-hole"></div></div>
+                <span class="socket-lbl">05 REAPER</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Hardware Config Rack: Machined Rotary Knobs + Switches -->
+        <section class="rack-unit config-rack">
+          <span class="screw tl"></span><span class="screw tr"></span>
+          <span class="screw bl"></span><span class="screw br"></span>
+
+          <div class="deck-label-row">
+            <span class="engraved-cap">AUDIO &amp; AI SETTINGS (config.yaml)</span>
+            <button class="hw-btn mini-btn accent-btn" id="btnSaveConfig">SAVE SETTINGS</button>
+          </div>
+
+          <div class="knobs-and-switches">
+            <!-- Rotary Knob 1: Demucs Segment -->
+            <div class="knob-unit" data-knob="demucs_segment" data-min="3" data-max="12" data-step="1" data-value="7" data-unit="s">
+              <div class="knob-dial" tabindex="0" title="Click or scroll to adjust Demucs segment length (lower = less VRAM)">
+                <div class="knob-pointer"></div>
+              </div>
+              <div class="knob-pips"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="knob-val">7s</div>
+              <div class="knob-lbl">DEMUCS SEG</div>
+            </div>
+
+            <!-- Rotary Knob 2: Peak Normalize dB -->
+            <div class="knob-unit" data-knob="peak_normalize_db" data-min="-4.0" data-max="-0.2" data-step="0.2" data-value="-1.0" data-unit="dB">
+              <div class="knob-dial" tabindex="0" title="Click or scroll to adjust Peak Normalization">
+                <div class="knob-pointer"></div>
+              </div>
+              <div class="knob-pips"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="knob-val">-1.0dB</div>
+              <div class="knob-lbl">NORM PEAK</div>
+            </div>
+
+            <!-- Rotary Knob 3: Vocal Phrase Gap -->
+            <div class="knob-unit" data-knob="phrase_gap_seconds" data-min="0.8" data-max="3.0" data-step="0.1" data-value="1.5" data-unit="s">
+              <div class="knob-dial" tabindex="0" title="Silence gap that triggers a new MIDI Note 105 vocal phrase">
+                <div class="knob-pointer"></div>
+              </div>
+              <div class="knob-pips"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="knob-val">1.5s</div>
+              <div class="knob-lbl">PHRASE GAP</div>
+            </div>
+
+            <!-- Rotary Knob 4: Note Density (AutoChart-style NPS/Density Control) -->
+            <div class="knob-unit" data-knob="note_density" data-min="0.6" data-max="1.4" data-step="0.1" data-value="1.0" data-unit="x">
+              <div class="knob-dial" tabindex="0" title="Guitar & Bass note density (0.6x = tighter/cleaner, 1.0x = balanced, 1.4x = fuller)">
+                <div class="knob-pointer"></div>
+              </div>
+              <div class="knob-pips"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="knob-val">1.0x</div>
+              <div class="knob-lbl">NOTE DENS</div>
+            </div>
+
+            <!-- Selector Switches -->
+            <div class="rack-selectors rack-selectors-grid">
+              <div class="selector-row">
+                <span class="micro-lbl">STEM ENGINE</span>
+                <select id="cfgDemucsModel" class="hw-select">
+                  <option value="htdemucs_6s">htdemucs_6s (6-Stem)</option>
+                  <option value="htdemucs_ft">htdemucs_ft (4-Stem)</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">WHISPER</span>
+                <select id="cfgWhisperModel" class="hw-select">
+                  <option value="medium">medium (int8 · 6GB)</option>
+                  <option value="small">small (int8 · fast)</option>
+                  <option value="base">base (int8 · lite)</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">VOCAL LANG</span>
+                <select id="cfgVocalLang" class="hw-select" title="Default vocal language: AUTO reads English and Hungarian from the lyrics and listens to the recording for any other language">
+                  <option value="auto" selected>AUTO (Detect)</option>
+                  <option value="en">EN (English)</option>
+                  <option value="hu">HU (Hungarian)</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">GTR SOURCE</span>
+                <select id="cfgGuitarSource" class="hw-select" title="What instrument to chart onto PART GUITAR (AUTO detects synth/piano-led songs automatically)">
+                  <option value="auto" selected>AUTO (Smart Detect)</option>
+                  <option value="guitar">GUITAR ONLY</option>
+                  <option value="synth_keys">SYNTH / PIANO</option>
+                  <option value="mix">GTR + SYNTH MIX</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">ENHANCEMENT</span>
+                <select id="cfgGameplayEnhancement" class="hw-select" title="Gameplay polish level from faithful transcription to arcade GHWT feel">
+                  <option value="raw">RAW (Faithful)</option>
+                  <option value="subtle">SUBTLE (Authentic+)</option>
+                  <option value="balanced" selected>BALANCED (GHWT)</option>
+                  <option value="enhanced">ENHANCED (Arcade)</option>
+                  <option value="hero">HERO (Full Polish)</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">CHORD STYLE</span>
+                <select id="cfgChordsStyle" class="hw-select" title="AutoChart-style chord feel: single notes vs 2/3-note power chords">
+                  <option value="low">LOW (Riff Focus)</option>
+                  <option value="auto" selected>AUTO (Balanced)</option>
+                  <option value="high">HIGH (Rich Chords)</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">HOPO FEEL</span>
+                <select id="cfgHopoStyle" class="hw-select" title="Hammer-On / Pull-Off vs Forced Strum balance">
+                  <option value="strums">STRUMS (Tight)</option>
+                  <option value="auto" selected>AUTO (Legato)</option>
+                  <option value="hopos">HOPOs (Fluid)</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">SUSTAINS</span>
+                <select id="cfgSustainSens" class="hw-select" title="Sustain tail detection sensitivity">
+                  <option value="short">SHORT</option>
+                  <option value="auto" selected>AUTO</option>
+                  <option value="long">LONG</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">RHYTHM FILL</span>
+                <select id="cfgRhythmFill" class="hw-select" title="Fill sparse rhythm gaps during choruses/bridges">
+                  <option value="off">OFF</option>
+                  <option value="auto" selected>AUTO</option>
+                  <option value="full">FULL</option>
+                </select>
+              </div>
+              <div class="selector-row">
+                <span class="micro-lbl">GHWT ACCENTS</span>
+                <select id="cfgAccentMode" class="hw-select" title="How Hungarian/accented characters render in GHWT ASCII font">
+                  <option value="creative" selected>CREATIVE (a' o: o'')</option>
+                  <option value="digraph">DIGRAPH (a' oe ue)</option>
+                  <option value="plain">PLAIN (a o u)</option>
+                </select>
+              </div>
+              <div class="selector-toggles selector-toggles-wide">
+                <label class="hw-toggle-item" title="Map ő->ö, ű->ü & curly quotes to GHWT-safe ASCII font glyphs">
+                  <input type="checkbox" id="cfgSanitizeFonts" checked />
+                  <span class="toggle-housing"><span class="toggle-bat"></span></span>
+                  <span class="toggle-lbl">FONT SANITIZE</span>
+                </label>
+                <label class="hw-toggle-item" title="Generate Star Power (Note 116) phrases">
+                  <input type="checkbox" id="cfgStarPower" checked />
+                  <span class="toggle-housing"><span class="toggle-bat"></span></span>
+                  <span class="toggle-lbl">STAR POWER</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT POD: 6-Channel Recessed Stem Mixer Faders -->
+      <section class="rack-unit mixer-deck">
+        <span class="screw tl"></span><span class="screw tr"></span>
+        <span class="screw bl"></span><span class="screw br"></span>
+
+        <div class="deck-label-row">
+          <span class="engraved-cap">DECK B // 6-STEM MIXER</span>
+          <span class="micro-mono" id="stemsReadyTag">0 STEMS</span>
+        </div>
+
+        <div class="fader-bank" id="faderBank">
+          <!-- Channels populated cleanly for MIX, VOX, GTR, BASS, DRUM, OTHR -->
+          <div class="fader-strip" data-stem="song">
+            <div class="strip-btns">
+              <button class="micro-pad mute-btn active" title="Mute Full Mix (Reference)">M</button>
+              <button class="micro-pad solo-btn" title="Solo Full Mix">S</button>
+            </div>
+            <div class="fader-slot">
+              <input type="range" class="v-fader" min="0" max="100" value="85" orient="vertical" />
+            </div>
+            <div class="vu-led-bar"><div class="vu-fill"></div></div>
+            <span class="strip-lbl">MIX</span>
+          </div>
+
+          <div class="fader-strip" data-stem="vocals">
+            <div class="strip-btns">
+              <button class="micro-pad mute-btn" title="Mute Vocals">M</button>
+              <button class="micro-pad solo-btn" title="Solo Vocals">S</button>
+            </div>
+            <div class="fader-slot">
+              <input type="range" class="v-fader" min="0" max="100" value="95" orient="vertical" />
+            </div>
+            <div class="vu-led-bar"><div class="vu-fill"></div></div>
+            <span class="strip-lbl">VOX</span>
+          </div>
+
+          <div class="fader-strip" data-stem="guitar">
+            <div class="strip-btns">
+              <button class="micro-pad mute-btn" title="Mute Guitar">M</button>
+              <button class="micro-pad solo-btn" title="Solo Guitar">S</button>
+            </div>
+            <div class="fader-slot">
+              <input type="range" class="v-fader" min="0" max="100" value="85" orient="vertical" />
+            </div>
+            <div class="vu-led-bar"><div class="vu-fill"></div></div>
+            <span class="strip-lbl">GTR</span>
+          </div>
+
+          <div class="fader-strip" data-stem="bass">
+            <div class="strip-btns">
+              <button class="micro-pad mute-btn" title="Mute Bass">M</button>
+              <button class="micro-pad solo-btn" title="Solo Bass">S</button>
+            </div>
+            <div class="fader-slot">
+              <input type="range" class="v-fader" min="0" max="100" value="85" orient="vertical" />
+            </div>
+            <div class="vu-led-bar"><div class="vu-fill"></div></div>
+            <span class="strip-lbl">BASS</span>
+          </div>
+
+          <div class="fader-strip" data-stem="drums">
+            <div class="strip-btns">
+              <button class="micro-pad mute-btn" title="Mute Drums">M</button>
+              <button class="micro-pad solo-btn" title="Solo Drums">S</button>
+            </div>
+            <div class="fader-slot">
+              <input type="range" class="v-fader" min="0" max="100" value="85" orient="vertical" />
+            </div>
+            <div class="vu-led-bar"><div class="vu-fill"></div></div>
+            <span class="strip-lbl">DRUM</span>
+          </div>
+
+          <div class="fader-strip" data-stem="other">
+            <div class="strip-btns">
+              <button class="micro-pad mute-btn" title="Mute Other">M</button>
+              <button class="micro-pad solo-btn" title="Solo Other">S</button>
+            </div>
+            <div class="fader-slot">
+              <input type="range" class="v-fader" min="0" max="100" value="75" orient="vertical" />
+            </div>
+            <div class="vu-led-bar"><div class="vu-fill"></div></div>
+            <span class="strip-lbl">OTHR</span>
+          </div>
+        </div>
+
+        <div class="mixer-footer">
+          <span class="micro-mono">WEB AUDIO 6-CH BUS</span>
+          <button class="hw-btn mini-btn" id="btnResetMixer">RESET</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== BOTTOM BRUSHED-ALUMINUM CRT BAY ==================== -->
+    <section class="rack-unit crt-window">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+
+      <div class="crt-titlebar">
+        <div class="crt-tabs" role="tablist">
+          <button class="hw-tab active" data-tab="queue">01 // MY SONGS</button>
+          <button class="hw-tab tab-add" data-tab="intake">02 // + ADD / EDIT SONG</button>
+          <button class="hw-tab" data-tab="qa">03 // LYRICS &amp; QA (<span id="qaTabCount">0</span>)</button>
+          <button class="hw-tab" data-tab="console">04 // QUEUE &amp; LOG (<span id="queueTabCount">0</span>)</button>
+          <button class="hw-tab" data-tab="files">05 // OUTPUT FILES</button>
+          <button class="hw-tab tab-preview" data-tab="preview">06 // GAME PREVIEW</button>
+        </div>
+        <div class="crt-window-badge">100% LOCAL // NO TOKENS</div>
+      </div>
+
+      <div class="crt-bezel">
+        <!-- TAB 1: MY SONGS TABLE (DECLUTTERED WITH CATEGORIES, TICK-OFF & BATCH QUEUE) -->
+        <div class="crt-pane active" id="pane-queue">
+          <!-- Compact Quick-Add Strip right inside Tab 01 -->
+          <div class="quick-inline-bar" id="tab1QuickBar">
+            <span class="micro-mono quick-inline-lbl">QUICK ADD:</span>
+            <input type="text" id="tab1QuickInput" class="crt-inline-input" placeholder="Paste YouTube link, 'Artist - Song', or song title..." />
+            <button type="button" class="hw-btn mini-btn accent-btn" id="btnTab1QuickFind" title="Search YouTube & preview metadata in Tab 02">&#128269; FIND</button>
+            <button type="button" class="hw-btn mini-btn" id="btnQuickAdd" title="Open full Add / Edit Song form">+ ADD / DROP</button>
+            <button type="button" class="hw-btn mini-btn accent-btn" id="btnImportChZipTab1" title="Import a Clone Hero .zip song (notes.mid or notes.chart + stems) ready to edit &amp; export to GHWT:DE">&#128230; IMPORT CH ZIP</button>
+          </div>
+
+          <!-- Top Process Diagnostics Strip for Selected Song -->
+          <div class="diag-strip hidden" id="selectedDiagStrip"></div>
+
+          <!-- Category Filter Pills + Search + Sort + Exports -->
+          <div class="library-controls">
+            <div class="cat-pills" id="songCategoryPills" role="tablist" aria-label="Song library category filter">
+              <button type="button" class="cat-pill active" data-cat="active">ACTIVE <span class="cat-cnt" id="cntCatActive">0</span></button>
+              <button type="button" class="cat-pill warn-pill" data-cat="needs_attention">NEEDS ATTENTION <span class="cat-cnt" id="cntCatAttention">0</span></button>
+              <button type="button" class="cat-pill" data-cat="ready_to_export">READY TO EXPORT <span class="cat-cnt" id="cntCatReady">0</span></button>
+              <button type="button" class="cat-pill ok-pill" data-cat="exported">EXPORTED <span class="cat-cnt" id="cntCatExported">0</span></button>
+              <button type="button" class="cat-pill tick-pill" data-cat="ticked">TICKED OFF &#10003; <span class="cat-cnt" id="cntCatTicked">0</span></button>
+              <button type="button" class="cat-pill" data-cat="all">ALL <span class="cat-cnt" id="cntCatAll">0</span></button>
+            </div>
+            <div class="library-right-tools">
+              <input type="text" id="songSearchInput" class="crt-inline-input search-input" placeholder="Filter songs..." />
+              <select id="songSortSelect" class="hw-select mini-select" title="Sort songs">
+                <option value="default">SORT: DEFAULT</option>
+                <option value="artist">ARTIST A-Z</option>
+                <option value="title">TITLE A-Z</option>
+                <option value="year">YEAR</option>
+                <option value="bpm">BPM</option>
+                <option value="updated">UPDATED</option>
+              </select>
+              <button type="button" class="hw-btn mini-btn accent-btn" id="btnOpenExportsTab1" title="Open unified exports/ folder (GHWT:DE & Clone Hero)">&#128194; OPEN EXPORTS</button>
+              <button type="button" class="hw-btn mini-btn" id="btnRepairAll" title="Compare every chart with its recording and repair weak parts (backups are kept)">CHECK &amp; REPAIR ALL</button>
+            </div>
+          </div>
+
+          <!-- Batch Action Bar (shown when >= 1 song selected) -->
+          <div class="batch-action-bar hidden" id="batchActionBar">
+            <span class="micro-mono batch-count-lbl" id="batchCountLbl">0 SELECTED</span>
+            <div class="batch-btns">
+              <button type="button" class="row-mini-btn accent-mini" data-batch="convert">QUEUE CONVERT</button>
+              <button type="button" class="row-mini-btn" data-batch="repair">QUEUE REPAIR</button>
+              <button type="button" class="row-mini-btn" data-batch="export_ghwt">QUEUE GHWT</button>
+              <button type="button" class="row-mini-btn" data-batch="export_clone_hero">QUEUE CLONE HERO</button>
+              <button type="button" class="row-mini-btn accent-mini" data-batch="export_both">QUEUE BOTH EXPORTS</button>
+              <button type="button" class="row-mini-btn tick-batch-btn" data-batch="tick_on">&#10003; TICK OFF</button>
+              <button type="button" class="row-mini-btn" data-batch="tick_off">UN-TICK</button>
+              <button type="button" class="row-mini-btn del-btn" id="btnClearSelection">CLEAR</button>
+            </div>
+          </div>
+
+          <table class="crt-table compact-song-table">
+            <thead>
+              <tr>
+                <th style="width:28px;text-align:center;"><input type="checkbox" id="chkSelectAllVisible" title="Select all visible songs" /></th>
+                <th style="width:30px;text-align:center;" title="Tick off completed song">&#10003;</th>
+                <th>SONG &amp; STATUS</th>
+                <th style="width:62px;">BPM</th>
+                <th style="text-align:right;width:270px;">ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody id="songTableBody">
+              <tr><td colspan="5" class="crt-empty">SCANNING WORKSPACE...</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- TAB 2: ADD NEW SONG / EDIT EXISTING LYRICS & CHORDS -->
+        <div class="crt-pane" id="pane-intake">
+          <!-- Prominent Streamlined Quick-Import Bar -->
+          <div class="quick-import-bar" id="quickImportBar">
+            <div class="quick-import-top">
+              <span class="quick-import-cap">QUICK IMPORT // YOUTUBE OR SONG SEARCH</span>
+              <div class="quick-import-toggles">
+                <label class="quick-chk"><input type="checkbox" id="chkQuickLyrics" checked /> Auto Lyrics</label>
+                <label class="quick-chk"><input type="checkbox" id="chkQuickChords" checked /> Auto Chords</label>
+                <label class="quick-chk"><input type="checkbox" id="chkQuickConvert" /> Auto Convert</label>
+              </div>
+            </div>
+            <div class="quick-import-row">
+              <input type="text" id="quickImportInput" class="crt-inline-input" placeholder="Paste YouTube link, 'Artist - Song', or just 'Song Name'..." />
+              <button type="button" class="hw-btn mini-btn accent-btn" id="btnQuickSearch">&#128269; FIND &amp; PREVIEW</button>
+              <button type="button" class="hw-btn mini-btn action-run" id="btnQuickImportNow">&#11015; QUICK IMPORT</button>
+            </div>
+            <div class="quick-search-results hidden" id="quickSearchResults"></div>
+          </div>
+
+          <!-- Clone Hero ZIP Direct Import Bar (Edit in Note Editor -> Export to GHWT:DE) -->
+          <div class="quick-import-bar" id="chZipDropZone" style="margin-top:6px;">
+            <div class="quick-import-top">
+              <span class="quick-import-cap">&#128230; IMPORT CLONE HERO .ZIP // EDIT &amp; EXPORT TO GHWT:DE</span>
+              <span class="micro-mono" id="chZipStatus">Supports notes.mid &amp; notes.chart + .ogg/.opus/.mp3/.wav stems (auto-fills Hard/Med/Easy)</span>
+            </div>
+            <div class="quick-import-row">
+              <input type="file" id="fileChZip" accept=".zip" class="hidden" />
+              <button type="button" class="hw-btn mini-btn accent-btn" id="btnImportChZip">&#128230; CHOOSE OR DROP CLONE HERO .ZIP</button>
+            </div>
+          </div>
+
+          <div class="edit-mode-banner hidden" id="editModeBanner">
+            <span id="editModeText">EDITING EXISTING SONG — YOUR SEPARATED STEMS WILL BE KEPT!</span>
+            <button class="hw-btn mini-btn" id="btnSwitchToNewSong">+ SWITCH TO NEW SONG</button>
+          </div>
+          <!-- Dynamic Re-Lookup Banner when Artist or Title is edited -->
+          <div class="relookup-banner hidden" id="relookupBanner">
+            <span id="relookupBannerText">ARTIST / TITLE CHANGED — REFRESH YEAR, GENRE, LYRICS &amp; VERIFIED TABS?</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="hw-btn mini-btn action-run" id="btnRelookupChanged">&#8635; TITLE/ARTIST CHANGED — RE-FETCH YEAR, LYRICS &amp; TABS</button>
+              <button type="button" class="row-mini-btn" id="btnDismissRelookup">&#10005;</button>
+            </div>
+          </div>
+
+          <div class="intake-grid">
+            <div class="intake-col">
+              <div class="crt-section-hdr">
+                <span>STEP 1: DROP AUDIO &amp; SONG DETAILS</span>
+                <div class="field-tools">
+                  <button type="button" class="row-mini-btn accent-mini" id="btnSmartRefresh" title="Auto-fill Year, Genre, Lyrics & Verified Chords from online sources using Artist & Title">&#10024; AUTO-FILL YEAR, LYRICS &amp; VERIFIED TABS</button>
+                  <button type="button" class="row-mini-btn" id="btnAutoIdentify" title="Auto-split Artist & Song Title from filename using LRCLIB">SPLIT FILE</button>
+                </div>
+              </div>
+              <div class="form-row-2">
+                <label class="crt-field">
+                  <span>FOLDER NAME (AUTO-FILLED)</span>
+                  <input type="text" id="inSlug" placeholder="e.g. metallica_enter_sandman" />
+                </label>
+                <label class="crt-field">
+                  <span>ARTIST</span>
+                  <input type="text" id="inArtist" placeholder="e.g. Metallica / Kiscsillag" />
+                </label>
+              </div>
+              <div class="form-row-3">
+                <label class="crt-field">
+                  <span>SONG TITLE</span>
+                  <input type="text" id="inTitle" placeholder="e.g. Enter Sandman / Menetszél" />
+                </label>
+                <label class="crt-field">
+                  <span>YEAR</span>
+                  <input type="number" id="inYear" placeholder="1991" />
+                </label>
+                <label class="crt-field">
+                  <span>GENRE</span>
+                  <input type="text" id="inGenre" value="Alternative Rock" />
+                </label>
+              </div>
+              <div class="form-row-2">
+                <label class="crt-field">
+                  <span>LANGUAGE</span>
+                  <select id="inLanguage" class="hw-select" style="max-width:none;" title="Song vocal language for Whisper alignment & syllabification">
+                    <option value="auto" selected>AUTO (LYRICS, THEN RECORDING)</option>
+                    <option value="en">ENGLISH (EN)</option>
+                    <option value="hu">HUNGARIAN (HU)</option>
+                    <optgroup label="OTHER LANGUAGES">
+                      <option value="af">AFRIKAANS (AF)</option>
+                      <option value="sq">ALBANIAN (SQ)</option>
+                      <option value="am">AMHARIC (AM)</option>
+                      <option value="ar">ARABIC (AR)</option>
+                      <option value="hy">ARMENIAN (HY)</option>
+                      <option value="as">ASSAMESE (AS)</option>
+                      <option value="az">AZERBAIJANI (AZ)</option>
+                      <option value="ba">BASHKIR (BA)</option>
+                      <option value="eu">BASQUE (EU)</option>
+                      <option value="be">BELARUSIAN (BE)</option>
+                      <option value="bn">BENGALI (BN)</option>
+                      <option value="bs">BOSNIAN (BS)</option>
+                      <option value="br">BRETON (BR)</option>
+                      <option value="bg">BULGARIAN (BG)</option>
+                      <option value="my">BURMESE (MY)</option>
+                      <option value="yue">CANTONESE (YUE)</option>
+                      <option value="ca">CATALAN (CA)</option>
+                      <option value="zh">CHINESE (ZH)</option>
+                      <option value="hr">CROATIAN (HR)</option>
+                      <option value="cs">CZECH (CS)</option>
+                      <option value="da">DANISH (DA)</option>
+                      <option value="nl">DUTCH (NL)</option>
+                      <option value="et">ESTONIAN (ET)</option>
+                      <option value="fo">FAROESE (FO)</option>
+                      <option value="fi">FINNISH (FI)</option>
+                      <option value="fr">FRENCH (FR)</option>
+                      <option value="gl">GALICIAN (GL)</option>
+                      <option value="ka">GEORGIAN (KA)</option>
+                      <option value="de">GERMAN (DE)</option>
+                      <option value="el">GREEK (EL)</option>
+                      <option value="gu">GUJARATI (GU)</option>
+                      <option value="ht">HAITIAN CREOLE (HT)</option>
+                      <option value="ha">HAUSA (HA)</option>
+                      <option value="haw">HAWAIIAN (HAW)</option>
+                      <option value="he">HEBREW (HE)</option>
+                      <option value="hi">HINDI (HI)</option>
+                      <option value="is">ICELANDIC (IS)</option>
+                      <option value="id">INDONESIAN (ID)</option>
+                      <option value="it">ITALIAN (IT)</option>
+                      <option value="ja">JAPANESE (JA)</option>
+                      <option value="jw">JAVANESE (JW)</option>
+                      <option value="kn">KANNADA (KN)</option>
+                      <option value="kk">KAZAKH (KK)</option>
+                      <option value="km">KHMER (KM)</option>
+                      <option value="ko">KOREAN (KO)</option>
+                      <option value="lo">LAO (LO)</option>
+                      <option value="la">LATIN (LA)</option>
+                      <option value="lv">LATVIAN (LV)</option>
+                      <option value="ln">LINGALA (LN)</option>
+                      <option value="lt">LITHUANIAN (LT)</option>
+                      <option value="lb">LUXEMBOURGISH (LB)</option>
+                      <option value="mk">MACEDONIAN (MK)</option>
+                      <option value="mg">MALAGASY (MG)</option>
+                      <option value="ms">MALAY (MS)</option>
+                      <option value="ml">MALAYALAM (ML)</option>
+                      <option value="mt">MALTESE (MT)</option>
+                      <option value="mi">MAORI (MI)</option>
+                      <option value="mr">MARATHI (MR)</option>
+                      <option value="mn">MONGOLIAN (MN)</option>
+                      <option value="ne">NEPALI (NE)</option>
+                      <option value="no">NORWEGIAN (NO)</option>
+                      <option value="nn">NORWEGIAN NYNORSK (NN)</option>
+                      <option value="oc">OCCITAN (OC)</option>
+                      <option value="ps">PASHTO (PS)</option>
+                      <option value="fa">PERSIAN (FA)</option>
+                      <option value="pl">POLISH (PL)</option>
+                      <option value="pt">PORTUGUESE (PT)</option>
+                      <option value="pa">PUNJABI (PA)</option>
+                      <option value="ro">ROMANIAN (RO)</option>
+                      <option value="ru">RUSSIAN (RU)</option>
+                      <option value="sa">SANSKRIT (SA)</option>
+                      <option value="sr">SERBIAN (SR)</option>
+                      <option value="sn">SHONA (SN)</option>
+                      <option value="sd">SINDHI (SD)</option>
+                      <option value="si">SINHALA (SI)</option>
+                      <option value="sk">SLOVAK (SK)</option>
+                      <option value="sl">SLOVENIAN (SL)</option>
+                      <option value="so">SOMALI (SO)</option>
+                      <option value="es">SPANISH (ES)</option>
+                      <option value="su">SUNDANESE (SU)</option>
+                      <option value="sw">SWAHILI (SW)</option>
+                      <option value="sv">SWEDISH (SV)</option>
+                      <option value="tl">TAGALOG (TL)</option>
+                      <option value="tg">TAJIK (TG)</option>
+                      <option value="ta">TAMIL (TA)</option>
+                      <option value="tt">TATAR (TT)</option>
+                      <option value="te">TELUGU (TE)</option>
+                      <option value="th">THAI (TH)</option>
+                      <option value="bo">TIBETAN (BO)</option>
+                      <option value="tr">TURKISH (TR)</option>
+                      <option value="tk">TURKMEN (TK)</option>
+                      <option value="uk">UKRAINIAN (UK)</option>
+                      <option value="ur">URDU (UR)</option>
+                      <option value="uz">UZBEK (UZ)</option>
+                      <option value="vi">VIETNAMESE (VI)</option>
+                      <option value="cy">WELSH (CY)</option>
+                      <option value="yi">YIDDISH (YI)</option>
+                      <option value="yo">YORUBA (YO)</option>
+                    </optgroup>
+                  </select>
+                </label>
+                <label class="crt-field">
+                  <span>GUITAR PLAYS</span>
+                  <select id="inGuitarSource" class="hw-select" style="max-width:none;" title="Per-song override: play Guitar, Synth/Piano (e.g. Bohemian Rhapsody / Tame Impala), or a Mix on PART GUITAR">
+                    <option value="auto" selected>AUTO (SMART DETECT)</option>
+                    <option value="guitar">GUITAR ONLY</option>
+                    <option value="synth_keys">SYNTH / PIANO</option>
+                    <option value="mix">GTR + SYNTH MIX</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="upload-slots" id="uploadSlotsWrap">
+                <label class="upload-pad" id="audioDropPad">
+                  <input type="file" id="fileAudio" accept=".flac,.wav,.mp3,.ogg,.m4a" />
+                  <span class="pad-title">1. AUDIO FILE (REQUIRED)</span>
+                  <span class="pad-file" id="lblAudioFile">Click or drop .wav / .flac / .mp3 here</span>
+                </label>
+                <label class="upload-pad">
+                  <input type="file" id="fileInstMidi" accept=".mid,.midi" />
+                  <span class="pad-title">PRE-MADE INSTRUMENTS.MID (OPT)</span>
+                  <span class="pad-file" id="lblMidiFile">Optional (from Autochart etc.)</span>
+                </label>
+              </div>
+
+              <div class="crt-field">
+                <div class="field-hdr-row">
+                  <span>CHORDS (ONLINE VERIFIED TABS OR AUDIO DETECTED)</span>
+                  <div class="field-tools">
+                    <button type="button" class="row-mini-btn accent-mini" id="btnLookupChords" title="Search online tabs & verify against audio stems automatically">&#127928; AUTO-FIND &amp; VERIFY TABS</button>
+                    <button type="button" class="row-mini-btn" id="btnDetectChords" title="Offline audio key & chord detector from separated stems">&#127929; AUDIO ONLY</button>
+                    <button type="button" class="row-mini-btn" id="btnWebGitartab" title="Fallback: search Gitártab.hu chords in browser">GITÁRTAB</button>
+                    <button type="button" class="row-mini-btn" id="btnWebUG" title="Fallback: search Ultimate Guitar chords in browser">UG</button>
+                  </div>
+                </div>
+                <div class="verify-strip hidden" id="chordVerifyBanner"></div>
+                <textarea id="inChords" rows="4" placeholder="[Verse 1] Am F C G&#10;[Chorus] F C G Am"></textarea>
+              </div>
+
+              <div class="intake-actions">
+                <button class="hw-btn action-run" id="btnLoadAndRun">ADD &amp; CONVERT NOW</button>
+                <button class="hw-btn" id="btnLoadInbox">SAVE TO QUEUE ONLY</button>
+                <button class="hw-btn accent-btn hidden" id="btnSaveInfoOnly" title="Instantly update Artist, Title, Year, Genre & in-game song.ini without re-running AI">SAVE INFO ONLY (INSTANT)</button>
+                <button class="hw-btn action-run hidden" id="btnSaveLyricsAndResync" title="Save updated lyrics/chords and re-sync vocals (keeps Demucs stems)">SAVE &amp; RE-SYNC VOCALS</button>
+                <span class="micro-mono" id="intakeFeedback"></span>
+              </div>
+            </div>
+
+            <div class="intake-col">
+              <div class="crt-section-hdr">
+                <span>STEP 2: LYRICS (ENGLISH OR HUNGARIAN · AUTO-FETCH OR PASTE)</span>
+                <div class="field-tools">
+                  <button type="button" class="row-mini-btn" id="btnFetchLyrics" title="Search free public LRCLIB database for official English or Hungarian lyrics (zero tokens)">&#128269; AUTO-FETCH LYRICS</button>
+                  <button type="button" class="row-mini-btn" id="btnWebGenius" title="Search Genius.com lyrics in browser">GENIUS</button>
+                  <button type="button" class="row-mini-btn" id="btnWebZeneszoveg" title="Search Zeneszöveg.hu (Hungarian) in browser">ZENESZÖVEG</button>
+                </div>
+              </div>
+              <div class="lookup-results hidden" id="lyricsLookupBox"></div>
+              <div class="micro-mono" id="sylSanitizeState" style="text-align:right;">LANG: AUTO · FONT SANITIZE: ON</div>
+              <textarea id="inLyrics" rows="6" placeholder="Click AUTO-FETCH LYRICS above, paste English or Hungarian lyrics, or leave empty to auto-transcribe!&#10;Tip: Start spoken/shouted lines with #"></textarea>
+              <div class="crt-section-hdr" style="margin-top:8px;">LIVE GUITAR HERO SYLLABLE PREVIEW</div>
+              <div class="syllable-preview-box" id="syllablePreview">
+                <div class="crt-empty">TYPE OR PASTE ENGLISH OR HUNGARIAN LYRICS ABOVE TO PREVIEW HYPHENATED SYLLABLES...</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: SYNCED VOCAL LYRICS & QA REVIEW (CLICK MM:SS TO SEEK AUDIO!) -->
+        <div class="crt-pane" id="pane-qa">
+          <div class="qa-split-grid">
+            <div class="qa-col">
+              <div class="qa-header-strip">
+                <span id="lyricsHeaderLine">SYNCED VOCAL PHRASES</span>
+                <div style="display:flex; gap:6px;">
+                  <button class="hw-btn mini-btn accent-btn" id="btnAuditVocals" title="Rigorously audit every vocal phrase against stems/vocals.wav for drift, lag, or silence">&#128269; AUDIT SYNC</button>
+                  <button class="hw-btn mini-btn" id="btnEditCurrentLyrics">&#9998; EDIT LYRICS</button>
+                </div>
+              </div>
+              <div class="verify-strip hidden" id="vocalAuditBanner"></div>
+              <div class="lyrics-sync-list" id="syncedLyricsList">
+                <div class="crt-empty">NO VOCAL PHRASES GENERATED YET.</div>
+              </div>
+            </div>
+            <div class="qa-col">
+              <div class="qa-header-strip">
+                <span id="qaSummaryLine">QA CHECKLIST</span>
+                <span class="micro-mono">CLICK [MM:SS] TO LISTEN</span>
+              </div>
+              <div class="qa-list" id="qaFindingsList">
+                <div class="crt-empty">NO QA REPORT LOADED.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: SEQUENTIAL JOB QUEUE MANAGER & LIVE VFD TERMINAL CONSOLE -->
+        <div class="crt-pane" id="pane-console">
+          <div class="job-queue-panel" id="jobQueuePanel">
+            <div class="qa-header-strip" style="margin-bottom:6px;">
+              <span class="micro-mono" id="queueSummaryHdr">SEQUENTIAL JOB QUEUE // IDLE</span>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="hw-btn mini-btn action-stop" id="btnQueueStopCurrent" title="Stop currently running job">STOP CURRENT</button>
+                <button type="button" class="hw-btn mini-btn" id="btnClearQueue" title="Clear all pending queued jobs">CLEAR QUEUE</button>
+              </div>
+            </div>
+            <div class="queue-columns">
+              <div class="queue-col">
+                <div class="queue-sub-hdr">ACTIVE &amp; PENDING</div>
+                <div id="queueCurrentBox" class="queue-current-box hidden"></div>
+                <div id="queuePendingList" class="queue-list">
+                  <div class="queue-empty">QUEUE EMPTY — USE BATCH CHECKBOXES IN TAB 01 OR '+ QUEUE' BUTTONS IN TAB 05.</div>
+                </div>
+              </div>
+              <div class="queue-col">
+                <div class="queue-sub-hdr">RECENT HISTORY</div>
+                <div id="queueHistoryList" class="queue-list">
+                  <div class="queue-empty">NO RECENT COMPLETED JOBS.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="qa-header-strip">
+            <span class="micro-mono">LIVE CONSOLE OUTPUT (SELECT TEXT OR CLICK COPY LOG)</span>
+            <div style="display:flex; gap:6px;">
+              <button class="hw-btn mini-btn accent-btn" id="btnCopyLog">COPY LOG</button>
+              <button class="hw-btn mini-btn" id="btnClearLog">CLEAR</button>
+            </div>
+          </div>
+          <div class="vfd-console" id="vfdConsole"></div>
+        </div>
+
+        <!-- TAB 5: OUTPUT FILES BROWSER & DIRECT DOWNLOADS -->
+        <div class="crt-pane" id="pane-files">
+          <div class="qa-header-strip">
+            <span id="filesFolderPath">FOLDER: —</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="hw-btn mini-btn accent-btn" id="btnOpenExportsTab5" title="Open unified exports/ folder (GHWT:DE & Clone Hero)">&#128194; OPEN EXPORTS</button>
+              <button class="hw-btn mini-btn action-run" id="btnBuildGhwtMod" title="Compile notes.mid + stems into a playable GHWT:DE DATA\MODS\ folder (.pak.xen + .fsb.xen)">&#127928; BUILD GHWT:DE MOD</button>
+              <button class="hw-btn mini-btn accent-btn hidden" id="btnOpenGhwtMod" title="Open the compiled GHWT_MOD folder to copy into GHWT:DE DATA\MODS\">OPEN GHWT MOD</button>
+              <button class="hw-btn mini-btn action-run" id="btnExportCloneHero" title="Export drop-in Clone Hero / YARG folder (song.ini + notes.mid + OGG stems)">&#127918; EXPORT CLONE HERO</button>
+              <button class="hw-btn mini-btn accent-btn hidden" id="btnOpenCloneHero" title="Open the exported CLONE_HERO folder to copy into Clone Hero Songs/">OPEN CLONE HERO</button>
+              <button class="hw-btn mini-btn" id="btnQueueGhwt" title="Add GHWT:DE mod export to the sequential job queue">+ QUEUE GHWT</button>
+              <button class="hw-btn mini-btn" id="btnQueueCloneHero" title="Add Clone Hero export to the sequential job queue">+ QUEUE CLONE HERO</button>
+              <button class="hw-btn mini-btn accent-btn" id="btnQueueBoth" title="Add BOTH GHWT:DE and Clone Hero exports to the queue">+ QUEUE BOTH</button>
+              <button class="hw-btn mini-btn" id="btnCopyPath">COPY PATH</button>
+              <button class="hw-btn mini-btn accent-btn" id="btnOpenFolderInline">LAUNCH EXPLORER</button>
+            </div>
+          </div>
+          <div class="verify-strip hidden" id="ghwtModBanner"></div>
+          <div class="verify-strip hidden" id="cloneHeroBanner"></div>
+          <table class="crt-table">
+            <thead>
+              <tr>
+                <th>OUTPUT FILE</th>
+                <th>SIZE</th>
+                <th>ACTION</th>
+              </tr>
+            </thead>
+            <tbody id="outputFilesBody">
+              <tr><td colspan="3" class="crt-empty">SELECT A SONG TO BROWSE ITS OUTPUT FILES.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- TAB 6: REAL-TIME IN-GAME GHWT HIGHWAY, VOCAL PITCH-TUBE & INTERACTIVE NOTE EDITOR -->
+        <div class="crt-pane preview-pane" id="pane-preview">
+          <div class="preview-toolbar">
+            <div class="preview-group">
+              <span class="micro-mono">VIEW:</span>
+              <button type="button" class="row-mini-btn prev-mode-btn active" data-mode="highway">3D HIGHWAY</button>
+              <button type="button" class="row-mini-btn prev-mode-btn" data-mode="editor">&#9998; NOTE EDITOR</button>
+              <button type="button" class="row-mini-btn prev-mode-btn" data-mode="split">SPLIT VIEW</button>
+            </div>
+            <div class="preview-group">
+              <span class="micro-mono">PART:</span>
+              <button class="row-mini-btn prev-inst-btn active" data-inst="guitar">GUITAR</button>
+              <button class="row-mini-btn prev-inst-btn" data-inst="bass">BASS</button>
+              <button class="row-mini-btn prev-inst-btn" data-inst="drums">DRUMS</button>
+            </div>
+            <div class="preview-group">
+              <span class="micro-mono">DIFF:</span>
+              <button class="row-mini-btn prev-diff-btn" data-diff="expert">EXPERT</button>
+              <button class="row-mini-btn prev-diff-btn active" data-diff="hard">HARD</button>
+              <button class="row-mini-btn prev-diff-btn" data-diff="medium">MED</button>
+              <button class="row-mini-btn prev-diff-btn" data-diff="easy">EASY</button>
+            </div>
+            <div class="preview-group">
+              <button class="row-mini-btn" id="btnPrevBack5" title="Jump back 5 seconds">&#9664; -5s</button>
+              <button class="row-mini-btn accent-mini" id="btnPrevPlayPause" title="Play / Pause Highway">&#9654; PLAY</button>
+              <button class="row-mini-btn" id="btnPrevFwd5" title="Jump forward 5 seconds">+5s &#9654;</button>
+              <select id="prevSpeedSel" class="hw-select mini-select" title="Highway scroll speed">
+                <option value="0.75">0.75x SLOW</option>
+                <option value="1.0" selected>1.0x NORM</option>
+                <option value="1.35">1.35x HYPER</option>
+              </select>
+              <button class="row-mini-btn" id="btnPrevRechart" title="Chart Guitar/Bass/Drums again with the current CHORD STYLE, HOPO FEEL & DENSITY, then check the result against the recording (keeps stems)">&#8635; RE-CHART</button>
+            </div>
+            <span class="micro-mono" id="previewStatsBadge">NO CHART LOADED</span>
+          </div>
+
+          <div class="highway-stack" id="highwayStackWrap">
+            <div class="vocal-tube-wrap" id="vocalTubeWrap">
+              <div class="canvas-corner-tag">PART VOCALS // PITCH &amp; LYRICS</div>
+              <canvas id="vocalHighwayCanvas" width="1120" height="118"></canvas>
+            </div>
+            <div class="inst-highway-wrap" id="instHighwayWrap">
+              <div class="canvas-corner-tag" id="instHighwayTag">PART GUITAR // HARD</div>
+              <canvas id="instHighwayCanvas" width="1120" height="310"></canvas>
+            </div>
+          </div>
+
+          <!-- Interactive Piano-Roll Note Editor & Region Re-Chart -->
+          <div class="note-editor-wrap hidden" id="noteEditorWrap">
+            <div class="editor-toolbar">
+              <div class="preview-group">
+                <span class="micro-mono">NLE:</span>
+                <select id="edKeymapSel" class="hw-select mini-select" title="Select keyboard shortcut preset (DaVinci Resolve or Adobe Premiere Pro)">
+                  <option value="davinci">DaVinci Resolve</option>
+                  <option value="premiere">Premiere Pro</option>
+                </select>
+                <span class="shuttle-badge" id="edShuttleBadge" title="J/K/L shuttle playback speed">1.0x</span>
+                <span class="micro-mono">TOOL:</span>
+                <button type="button" class="row-mini-btn ed-tool-btn" data-tool="select" id="btnEdToolSelect" title="Selection tool">&#9634; SELECT</button>
+                <button type="button" class="row-mini-btn ed-tool-btn active" data-tool="draw" id="btnEdToolDraw" title="Draw / Pen tool">&#9998; DRAW</button>
+                <button type="button" class="row-mini-btn ed-tool-btn" data-tool="blade" id="btnEdToolBlade" title="Blade / Razor split tool">&#9986; BLADE</button>
+                <button type="button" class="row-mini-btn ed-tool-btn" data-tool="track_fwd" id="btnEdToolTrackFwd" title="Track Select Forward tool">&#8677; FWD</button>
+                <button type="button" class="row-mini-btn active" id="btnEdSnap" title="Toggle grid snap ON/OFF">&#129522; SNAP ON</button>
+                <button type="button" class="row-mini-btn active" id="btnEdWaveform" title="Toggle audio waveform strip &amp; transient overlay (Shift+W)">&#8767; WAVE</button>
+                <button type="button" class="row-mini-btn" id="btnEdMarkClose" title="Mark notes that are closer together than the active difficulty's playable minimum spacing (Easy: 1/4 · Med: 3/16 · Hard: 1/8 · Exp: 1/16)">&#9888; MARK CLOSE</button>
+                <button type="button" class="row-mini-btn hidden" id="btnEdJumpClose" title="Jump to next too-close note in the piano roll">&#10003; SPACING OK</button>
+                <select id="edWaveStemSel" class="hw-select mini-select" title="Audio stem shown in waveform view">
+                  <option value="auto" selected>WAVE: AUTO (PART)</option>
+                  <option value="guitar">WAVE: GUITAR</option>
+                  <option value="bass">WAVE: BASS</option>
+                  <option value="drums">WAVE: DRUMS</option>
+                  <option value="other">WAVE: OTHER/KEYS</option>
+                  <option value="vocals">WAVE: VOCALS</option>
+                  <option value="song">WAVE: FULL MIX</option>
+                </select>
+                <select id="edSnapSel" class="hw-select mini-select" title="Beat grid snap resolution (480 TPB)">
+                  <option value="480">1/4 BEAT</option>
+                  <option value="240">1/8</option>
+                  <option value="120" selected>1/16</option>
+                  <option value="60">1/32</option>
+                </select>
+                <span class="micro-mono">ZOOM:</span>
+                <input type="range" id="edZoomRange" class="ed-mini-slider" min="60" max="420" value="150" title="Horizontal piano-roll zoom (Ctrl+Wheel)" />
+                <label class="quick-chk" title="Auto-scroll piano roll with playback"><input type="checkbox" id="chkEdFollow" checked /> Follow</label>
+                <button type="button" class="row-mini-btn accent-mini" id="btnEdShortcuts" title="Show NLE keyboard shortcuts cheat-sheet (?)">? SHORTCUTS</button>
+              </div>
+              <div class="preview-group">
+                <button type="button" class="row-mini-btn" id="btnEdSplitPlayhead" title="Razor-split notes intersecting playhead">&#9986; SPLIT</button>
+                <button type="button" class="row-mini-btn" id="btnEdTrimStart" title="Trim selected note start to playhead ([ / Q)">[ TRIM</button>
+                <button type="button" class="row-mini-btn" id="btnEdTrimEnd" title="Trim selected note end to playhead (] / W)">TRIM ]</button>
+                <button type="button" class="row-mini-btn" id="btnEdCopy" title="Copy selected notes (Ctrl+C)">COPY</button>
+                <button type="button" class="row-mini-btn" id="btnEdPaste" title="Paste copied notes at playhead (Ctrl+V)">PASTE</button>
+                <button type="button" class="row-mini-btn" id="btnEdDup" title="Duplicate selected notes after selection (Ctrl+D)">DUP</button>
+                <button type="button" class="row-mini-btn" id="btnEdHopo" title="Toggle Forced HOPO on selected notes (H)">HOPO (H)</button>
+                <button type="button" class="row-mini-btn" id="btnEdStrum" title="Toggle Forced Strum on selected notes">STRUM (S)</button>
+                <button type="button" class="row-mini-btn" id="btnEdPrevMarker" title="Jump to previous marker">&#9664;M</button>
+                <button type="button" class="row-mini-btn" id="btnEdAddMarker" title="Drop timeline marker at playhead (M)">+M</button>
+                <button type="button" class="row-mini-btn" id="btnEdNextMarker" title="Jump to next marker">M&#9654;</button>
+                <button type="button" class="row-mini-btn del-btn" id="btnEdDelete" title="Delete selected notes (Del / Backspace)">DEL</button>
+                <button type="button" class="row-mini-btn" id="btnEdUndo" title="Local Undo (Ctrl+Z)">&#8630; UNDO</button>
+                <button type="button" class="row-mini-btn" id="btnEdRedo" title="Local Redo (Ctrl+Y)">&#8631; REDO</button>
+                <button type="button" class="row-mini-btn" id="btnEdRevertMidi" title="Revert notes.mid to previous saved backup on disk">&#8634; REVERT (<span id="edBackupCount">0</span>)</button>
+              </div>
+              <div class="preview-group">
+                <select id="edCascadeMode" class="hw-select mini-select" title="Choose which difficulty cascades down to lower difficulties on Save &amp; Region Re-Chart (default: Hard &#8594; Med/Easy, leaving Expert untouched)">
+                  <option value="hard" selected>CASCADE: HARD &#8594; MED/EASY</option>
+                  <option value="expert">CASCADE: EXPERT &#8594; ALL</option>
+                  <option value="off">CASCADE: OFF (THIS DIFF)</option>
+                </select>
+                <button type="button" class="row-mini-btn del-btn hidden" id="btnEdDiscardDraft" title="Discard unsaved local draft and reload from notes.mid">&#10005; DISCARD DRAFT</button>
+                <button type="button" class="hw-btn mini-btn action-run" id="btnEdSaveMidi" title="Save all unsaved edited parts &amp; difficulties for this song to notes.mid (Ctrl+S)">&#128190; SAVE TO MIDI</button>
+              </div>
+            </div>
+
+            <div class="region-rechart-bar" id="regionRechartBar">
+              <div class="preview-group">
+                <span class="micro-mono badge-dim">IN / OUT:</span>
+                <button type="button" class="row-mini-btn" id="btnEdRegStart" title="Set In-point at playhead (I)">IN [I] <span id="edRegStartLbl">--:--</span></button>
+                <button type="button" class="row-mini-btn" id="btnEdRegEnd" title="Set Out-point at playhead (O)">OUT [O] <span id="edRegEndLbl">--:--</span></button>
+                <button type="button" class="row-mini-btn" id="btnEdMarkSel" title="Set In/Out to selected notes or current bar (X)">MARK [X]</button>
+                <button type="button" class="row-mini-btn" id="btnEdLoopIO" title="Loop playback between In and Out points (Alt+/)">&#8635; LOOP I/O</button>
+                <button type="button" class="row-mini-btn" id="btnEdLiftIO" title="Lift delete notes inside [In, Out] leaving a gap (Backspace)">LIFT I/O</button>
+                <button type="button" class="row-mini-btn del-btn" id="btnEdRippleIO" title="Ripple delete notes inside [In, Out] and close the gap (Shift+Delete)">RIPPLE I/O</button>
+                <button type="button" class="row-mini-btn" id="btnEdRegClear" title="Clear In/Out points">&#10005;</button>
+              </div>
+              <div class="preview-group">
+                <select id="edRegEnhancement" class="hw-select mini-select" title="Override enhancement level for this region">
+                  <option value="">ENH: DEFAULT</option>
+                  <option value="raw">RAW</option>
+                  <option value="subtle">SUBTLE</option>
+                  <option value="balanced">BALANCED</option>
+                  <option value="enhanced">ENHANCED</option>
+                  <option value="hero">HERO</option>
+                </select>
+                <select id="edRegChords" class="hw-select mini-select" title="Override chord style for this region">
+                  <option value="">CHORDS: DEF</option>
+                  <option value="low">LOW</option>
+                  <option value="auto">AUTO</option>
+                  <option value="high">HIGH</option>
+                </select>
+                <select id="edRegHopo" class="hw-select mini-select" title="Override HOPO style for this region">
+                  <option value="">HOPO: DEF</option>
+                  <option value="strums">STRUMS</option>
+                  <option value="auto">AUTO</option>
+                  <option value="hopos">HOPOS</option>
+                </select>
+                <select id="edRegDensity" class="hw-select mini-select" title="Override note density for this region">
+                  <option value="">DENS: DEF</option>
+                  <option value="0.7">0.7x TIGHT</option>
+                  <option value="1.0">1.0x NORM</option>
+                  <option value="1.3">1.3x FULL</option>
+                </select>
+                <button type="button" class="hw-btn mini-btn accent-btn" id="btnEdRechartRegion">&#9889; RE-CHART REGION</button>
+              </div>
+            </div>
+
+            <div class="editor-canvas-shell">
+              <div class="canvas-corner-tag" id="editorStatusTag">PIANO ROLL // DAVINCI · J/K/L SHUTTLE · I/O RANGE · B BLADE · N SNAP · M MARKER · ? SHORTCUTS</div>
+              <canvas id="noteEditorCanvas" width="1120" height="296"></canvas>
+            </div>
+            <div class="editor-scroll-row">
+              <span class="micro-mono" id="edViewTimeLbl">00:00</span>
+              <input type="range" id="edScrollRange" class="hw-slider horizontal-scrub" min="0" max="1000" value="0" title="Scroll piano-roll timeline" />
+              <span class="micro-mono" id="edMarkerCountLbl">0 MARKERS</span>
+              <span class="micro-mono" id="edDirtyBadge">SAVED</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="crt-footer">
+        <span class="engraved-cap">GHWT_FACTORY // 2-DECK WORKSTATION</span>
+        <span class="micro-mono" id="footerPath">WORKSPACE: K:\PROJEKTEK\GUITAR_HERO</span>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- ==================== SKEUOMORPHIC HARDWARE MODALS ==================== -->
+  <!-- Delete Confirmation Modal -->
+  <div class="hw-modal-backdrop hidden" id="deleteModal">
+    <div class="rack-unit hw-modal-box">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+      <div class="deck-label-row">
+        <span class="engraved-cap">CONFIRM SONG REMOVAL</span>
+      </div>
+      <div class="modal-crt">
+        <p id="deleteModalMsg">Remove this song from your queue and delete its generated files?</p>
+      </div>
+      <div class="modal-actions">
+        <button class="hw-btn" id="btnCancelDelete">CANCEL</button>
+        <button class="hw-btn action-stop" id="btnConfirmDelete">YES, REMOVE SONG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Duplicate Song Modal -->
+  <div class="hw-modal-backdrop hidden" id="duplicateModal">
+    <div class="rack-unit hw-modal-box">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+      <div class="deck-label-row">
+        <span class="engraved-cap">&#10697; DUPLICATE SONG (INDEPENDENT COPY)</span>
+      </div>
+      <div class="modal-crt">
+        <p id="duplicateModalMsg" style="margin-bottom:10px;">Create an independent copy so you can edit notes, change settings, or re-export without touching the original.</p>
+        <label class="crt-field" style="margin-bottom:8px;">
+          <span>NEW SONG TITLE</span>
+          <input type="text" id="dupNewTitle" placeholder="Song Title (Copy)" />
+        </label>
+        <label class="crt-field">
+          <span>NEW FOLDER / SLUG (OPTIONAL)</span>
+          <input type="text" id="dupNewSlug" placeholder="Auto-generated if left blank" />
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button class="hw-btn" id="btnCancelDuplicate">CANCEL</button>
+        <button class="hw-btn action-run" id="btnConfirmDuplicate">&#10697; DUPLICATE SONG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Start Guide Modal -->
+  <div class="hw-modal-backdrop hidden" id="guideModal">
+    <div class="rack-unit hw-modal-box guide-box">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+      <div class="deck-label-row">
+        <span class="engraved-cap">GHWT_FACTORY // QUICK START GUIDE</span>
+        <button class="hw-btn mini-btn" id="btnCloseGuide">CLOSE &#10005;</button>
+      </div>
+      <div class="modal-crt guide-steps">
+        <div class="guide-banner">100% LOCAL ON YOUR PC · ZERO TOKENS · ZERO ACCOUNTS · WORKS OFFLINE</div>
+        <ol>
+          <li><strong>Add a song:</strong> Drag and drop any <code>.wav</code>, <code>.flac</code>, or <code>.mp3</code> file <strong>anywhere onto this window</strong> (or click <strong>02 // + ADD / EDIT SONG</strong>). <strong>English &amp; Hungarian</strong> lyrics are recognised automatically; for other languages the computer listens to the recording (or choose one in the Language dropdown). Paste lyrics &amp; chords if you have them, or leave lyrics blank to auto-transcribe.</li>
+          <li><strong>Convert:</strong> Click <strong>ADD &amp; CONVERT NOW</strong> and wait for the 6 patchbay lights to turn green (~1 minute on your GTX 1070).</li>
+          <li><strong>Listen &amp; Polish:</strong> Press <strong>Play (&#9654;)</strong> under the orb to audition the 6 separated stems on the right mixer (<strong>M</strong> = Mute, <strong>S</strong> = Solo). Click any <code>[MM:SS]</code> time in <strong>03 // REVIEW &amp; FIX</strong> to jump straight to that moment.</li>
+          <li><strong>Edit lyrics anytime:</strong> Click <strong>&#9998; LYRICS</strong> next to any song in <strong>01 // MY SONGS</strong>, paste or tweak the lyrics, and click <strong>SAVE &amp; RE-SYNC VOCALS</strong> (keeps your stems so it's super fast!).</li>
+          <li><strong>Finish in REAPER:</strong> Click <strong>OPEN REAPER</strong> (or <strong>OPEN FOLDER</strong> / <strong>05 // OUTPUT FILES</strong>) to polish your chart and compile for GHWT:DE with AddyMills' GH Toolkit.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAN Sync / Update Other PC Modal -->
+  <div class="hw-modal-backdrop hidden" id="lanSyncModal">
+    <div class="rack-unit hw-modal-box guide-box">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+      <div class="deck-label-row">
+        <span class="engraved-cap">SYNC / UPDATE OTHER WINDOWS PC</span>
+        <button class="hw-btn mini-btn" id="btnCloseLanSync">CLOSE &#10005;</button>
+      </div>
+      <div class="modal-crt lan-sync-body">
+        <!-- GitHub Cloud Auto-Update (KF1A07/GHWT_Factory) -->
+        <div class="lan-card" id="ghUpdateCard" style="margin-bottom:10px;border-color:rgba(88,210,255,0.4);">
+          <div class="lan-card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>&#9729; GITHUB UPDATE // <a href="https://github.com/KF1A07/GHWT_Factory" target="_blank" rel="noopener" style="color:inherit;">KF1A07/GHWT_Factory (main)</a></span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="hw-btn mini-btn" id="btnCheckGhUpdate">&#8635; CHECK GITHUB</button>
+              <button type="button" class="hw-btn mini-btn action-run" id="btnApplyGhUpdate">&#11015; UPDATE FROM GITHUB</button>
+            </div>
+          </div>
+          <div class="micro-mono" id="ghUpdateStatus" style="margin-top:6px;">Click CHECK GITHUB to compare this PC with KF1A07/GHWT_Factory (songs, .env, .venv &amp; .cache are always preserved).</div>
+          <div class="micro-mono" id="ghUpdateMeta" style="margin-top:4px;opacity:0.8;">Tip: Run <code>Update_From_GitHub.bat</code> on any PC or <code>Publish_To_GitHub.bat</code> on your dev PC.</div>
+        </div>
+
+        <div class="lan-status-banner" id="lanSyncStatusBanner">CHECKING LAN STATUS...</div>
+        <div class="lan-safety-note">
+          <strong>READ-ONLY &amp; CODE-ONLY:</strong> Only serves code, UI, scripts, tests, <code>.bat</code> launchers, and <code>requirements.txt</code>.
+          Never exposes <code>inbox/</code>, <code>work/</code>, <code>ready_to_edit/</code>, <code>exports/</code>, <code>.venv/</code>, or <code>.cache/</code> AI models.
+          Use only on a trusted home WiFi / LAN.
+        </div>
+        <div class="lan-url-row">
+          <span class="micro-mono">HOST LAN URL:</span>
+          <input type="text" id="lanSyncUrlInput" class="crt-inline-input" readonly value="http://127.0.0.1:7860" />
+          <button type="button" class="hw-btn mini-btn accent-btn" id="btnCopyLanUrl">COPY URL</button>
+          <button type="button" class="hw-btn mini-btn" id="btnRefreshLanInfo">&#8635; REFRESH</button>
+        </div>
+        <div class="lan-meta-grid" id="lanSyncMetaGrid">
+          <div><span class="micro-mono">VERSION HASH:</span> <strong id="lanVerHash">—</strong></div>
+          <div><span class="micro-mono">FILES:</span> <strong id="lanFileCount">—</strong></div>
+          <div><span class="micro-mono">PATCH SIZE:</span> <strong id="lanZipSize">—</strong></div>
+          <div><span class="micro-mono">BIND:</span> <strong id="lanBindState">—</strong></div>
+        </div>
+        <div class="lan-actions-row">
+          <a class="hw-btn mini-btn action-run lan-download-link" id="linkDownloadLanZip" href="/api/lan_update/bundle.zip" download>&#11015; DOWNLOAD CODE-ONLY UPDATE ZIP</a>
+          <span class="micro-mono" id="lanSyncFeedback"></span>
+        </div>
+        <div class="lan-cards-2">
+          <div class="lan-card">
+            <div class="lan-card-title">OPTION A · SAME WIFI / LAN</div>
+            <ol>
+              <li>On <strong>this host PC</strong>, launch <code>Share_LAN_Update.bat</code> (binds <code>0.0.0.0:7860</code>).</li>
+              <li>On the <strong>second PC</strong>, double-click <code>Update_From_LAN.bat</code>.</li>
+              <li>It auto-discovers this host (or paste the URL above), remembers it in <code>.update_source</code>, preserves songs/<code>.venv</code>/<code>.cache</code>, and runs <code>pip</code> only if <code>requirements.txt</code> changed!</li>
+            </ol>
+          </div>
+          <div class="lan-card">
+            <div class="lan-card-title">OPTION B · OFFLINE / USB / SHARE</div>
+            <ol>
+              <li>Click <strong>DOWNLOAD CODE-ONLY UPDATE ZIP</strong> above (or run <code>Export_Shareable_Zip.bat</code> &rarr; <code>[1] LIGHT</code>).</li>
+              <li>Put the <code>.zip</code> on a USB drive or shared folder (<code>\\HOST\...</code>).</li>
+              <li>On the <strong>second PC</strong>, drag the <code>.zip</code> onto <code>Update_From_Zip.bat</code> (or double-click it to browse).</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- NLE Keyboard Shortcuts Cheat-Sheet Modal -->
+  <div class="hw-modal-backdrop hidden" id="shortcutsModal">
+    <div class="rack-unit hw-modal-box shortcuts-box">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+      <div class="deck-label-row">
+        <span class="engraved-cap">NOTE EDITOR // NLE SHORTCUTS CHEAT-SHEET</span>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="row-mini-btn" id="btnScPresetDavinci" data-preset="davinci">DaVinci Resolve</button>
+          <button type="button" class="row-mini-btn" id="btnScPresetPremiere" data-preset="premiere">Premiere Pro</button>
+          <button class="hw-btn mini-btn" id="btnCloseShortcuts">CLOSE &#10005;</button>
+        </div>
+      </div>
+      <div class="modal-crt shortcuts-body" id="shortcutsModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Marker Edit Modal -->
+  <div class="hw-modal-backdrop hidden" id="markerModal">
+    <div class="rack-unit hw-modal-box">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+      <div class="deck-label-row">
+        <span class="engraved-cap">TIMELINE MARKER</span>
+        <button class="hw-btn mini-btn" id="btnCloseMarkerModal">CLOSE &#10005;</button>
+      </div>
+      <div class="modal-crt marker-modal-body">
+        <label class="crt-field">
+          <span>MARKER LABEL (<span id="markerModalTime">00:00</span>)</span>
+          <input type="text" id="markerLabelInput" maxlength="40" placeholder="e.g. Solo Entry, Chorus 2, Fix slide" />
+        </label>
+        <div class="marker-color-row" id="markerColorRow">
+          <button type="button" class="mk-swatch" data-color="#4da3ff" style="background:#4da3ff;" title="Blue"></button>
+          <button type="button" class="mk-swatch" data-color="#2eff8f" style="background:#2eff8f;" title="Green"></button>
+          <button type="button" class="mk-swatch" data-color="#ffbe3b" style="background:#ffbe3b;" title="Amber"></button>
+          <button type="button" class="mk-swatch" data-color="#ff4d5a" style="background:#ff4d5a;" title="Red"></button>
+          <button type="button" class="mk-swatch" data-color="#c478ff" style="background:#c478ff;" title="Purple"></button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="hw-btn action-stop" id="btnDeleteMarker">DELETE</button>
+        <button type="button" class="hw-btn" id="btnJumpMarker">JUMP HERE</button>
+        <button type="button" class="hw-btn action-run" id="btnSaveMarker">SAVE MARKER</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Whole-Window Drag & Drop Overlay -->
+  <div class="window-drop-overlay hidden" id="windowDropOverlay" aria-hidden="true">
+    <div class="window-drop-frame">
+      <div class="window-drop-icon">&#9835;</div>
+      <div class="window-drop-title">DROP SONG ANYWHERE TO LOAD</div>
+      <div class="window-drop-sub">SUPPORTS .MP3 · .WAV · .FLAC · .OGG · .M4A · + OPTIONAL .TXT LYRICS / .MID</div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

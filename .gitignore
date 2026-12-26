@@ -1,0 +1,29 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.locks/
+
+# Local AI model caches & secrets/env
+.cache/
+.env
+
+# Personal songs, workspaces, exports & local scratch
+work/
+ready_to_edit/
+exports/
+inbox/*
+!inbox/.gitkeep
+OTHER/
+
+# Local update artifacts, bundles & editor caches
+*.zip
+.update_backups/
+.update_source
+.update_state.json
+.claude/
+*.log
+*.tmp
+*.bak

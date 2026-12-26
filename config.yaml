@@ -1,0 +1,63 @@
+paths:
+  inbox: inbox
+  work: work
+  ready_to_edit: ready_to_edit
+  exports: exports
+  cache_dir: .cache
+audio:
+  target_sample_rate: 44100
+  target_bit_depth: 16
+  target_channels: 2
+  peak_normalize_db: -1.0
+stems:
+  demucs_model: htdemucs_6s
+  demucs_fallback_model: htdemucs_ft
+  demucs_segment: 7
+  demucs_shifts: 1
+  demucs_overlap: 0.25
+tempo:
+  min_bpm: 60.0
+  max_bpm: 200.0
+  drift_warn_percent: 4.0
+instruments:
+  backend: auto
+  fretformer_onnx_model: null
+  ticks_per_beat: 480
+  grid_subdivision: 16
+  generate_star_power: true
+  guitar_source: auto
+  chords_style: auto
+  hopo_style: auto
+  note_density: 1.0
+  pattern_consistency: true
+  mark_solos: true
+  gameplay_enhancement: balanced
+  sustain_sensitivity: auto
+  rhythm_fill: auto
+vocals:
+  language: auto
+  whisperx_model: medium
+  compute_type: int8
+  compute_type_fallback: float32
+  batch_size: 4
+  pitch_backend: pyin
+  midi_min_pitch: 36
+  midi_max_pitch: 84
+  phrase_gap_seconds: 1.5
+  max_phrase_seconds: 5.5
+  pitch_slide_semitones: 3.0
+  min_slide_duration_seconds: 0.36
+  low_confidence_threshold: 0.55
+  sanitize_hungarian_fonts: true
+  ghwt_accent_mode: creative
+validation:
+  ticks_per_beat: 480
+  min_note_ticks: 30
+  vocal_min_pitch: 36
+  vocal_max_pitch: 84
+  required_tracks:
+  - EVENTS
+  - PART GUITAR
+  - PART BASS
+  - PART DRUMS
+  - PART VOCALS
