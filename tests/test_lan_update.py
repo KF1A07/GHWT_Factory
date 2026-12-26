@@ -451,3 +451,29 @@ def test_github_updater_strips_branch_prefix_tracks_sha_and_preserves_user_files
     res2 = upd.update_from_github(app_root=client, skip_pip=True)
     assert res2["ok"] is True and res2["already_up_to_date"] is True
 
+    # Verify live HTTP endpoints GET /api/github_update/check and POST /api/github_update/apply
+    httpd, _ = create_server(host="127.0.0.1", port=0, root=client, config_path=client / "config.yaml")
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        with urllib.request.urlopen(f"{base_url}/api/github_update/check", timeout=5) as resp:
+            assert resp.status == 200
+            chk = json.loads(resp.read().decode("utf-8"))
+        assert chk["ok"] is True and chk["up_to_date"] is True and chk["remote_short_sha"] == "abcdef1"
+
+        req = urllib.request.Request(
+            f"{base_url}/api/github_update/apply",
+            data=json.dumps({"force": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            app_res = json.loads(resp.read().decode("utf-8"))
+        assert app_res["ok"] is True and app_res["already_up_to_date"] is True
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+

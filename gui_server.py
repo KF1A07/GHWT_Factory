@@ -1556,6 +1556,7 @@ def make_handler(app: GHWTAppState):
                 return
 
             if path == "/api/github_update/check":
+                query = parse_qs(parsed.query)
                 repo = (query.get("repo") or [DEFAULT_GITHUB_REPO])[0].strip() or DEFAULT_GITHUB_REPO
                 branch = (query.get("branch") or [DEFAULT_GITHUB_BRANCH])[0].strip() or DEFAULT_GITHUB_BRANCH
                 try:
