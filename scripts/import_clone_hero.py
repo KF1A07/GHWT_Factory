@@ -604,14 +604,21 @@ def _sanitize_vocals_track(
                 txt = sanitize_ghwt_text(txt)
             if txt:
                 lyrics.append((tk, txt))
+        elif msg.is_meta and msg.type == "text":
+            txt = (msg.text or "").strip()
+            if txt and not (txt.startswith("[") and txt.endswith("]")):
+                if sanitize_fonts:
+                    txt = sanitize_ghwt_text(txt)
+                if txt:
+                    lyrics.append((tk, txt))
         elif msg.type == "note_on" and msg.velocity > 0:
             if msg.note == 105:
                 active[105] = (tk, 100)
-            elif 24 <= msg.note <= 96:
+            elif 36 <= msg.note <= 84:
                 if msg.note in active:
                     st, vel = active.pop(msg.note)
                     if tk > st:
-                        voc_notes.append((st, max(st + 30, tk), max(36, min(84, msg.note)), vel))
+                        voc_notes.append((st, max(st + 30, tk), int(msg.note), vel))
                 active[msg.note] = (tk, int(msg.velocity))
         elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
             if msg.note == 105 and 105 in active:
@@ -620,7 +627,7 @@ def _sanitize_vocals_track(
                     phrases.append((st, max(st + 60, tk)))
             elif msg.note in active:
                 st, vel = active.pop(msg.note)
-                voc_notes.append((st, max(st + 30, tk), max(36, min(84, msg.note)), vel))
+                voc_notes.append((st, max(st + 30, tk), int(msg.note), vel))
 
     if not voc_notes:
         out.append(mido.MetaMessage("end_of_track", time=0))
@@ -658,14 +665,50 @@ def _sanitize_vocals_track(
             p_end = max(p_end, en)
         clean_phrases.append((p_start, p_end + 15))
 
+    # Pair every vocal melody note 1-to-1 with a non-empty lyric (snap ±60 ticks, '+' for slides, 'oh' fallback)
+    lyrics.sort(key=lambda x: x[0])
+    used_l = [False] * len(lyrics)
+    by_tk: Dict[int, List[int]] = {}
+    for li, (ltk, _) in enumerate(lyrics):
+        by_tk.setdefault(ltk, []).append(li)
+    note_lyrics: List[Optional[str]] = [None] * len(mono)
+    for mi, (st, _, _, _) in enumerate(mono):
+        for li in by_tk.get(st, []):
+            if not used_l[li]:
+                used_l[li] = True
+                note_lyrics[mi] = lyrics[li][1]
+                break
+    for mi, (st, _, _, _) in enumerate(mono):
+        if note_lyrics[mi] is not None:
+            continue
+        best_li, best_d = -1, 61
+        for li, (ltk, _) in enumerate(lyrics):
+            if used_l[li]:
+                continue
+            d = abs(ltk - st)
+            if d <= 60 and d < best_d:
+                best_d, best_li = d, li
+        if best_li >= 0:
+            used_l[best_li] = True
+            note_lyrics[mi] = lyrics[best_li][1]
+    for mi, (st, _, _, _) in enumerate(mono):
+        if note_lyrics[mi] is None:
+            same_p = mi > 0 and any(ps <= mono[mi - 1][1] <= pe + 30 and ps <= st <= pe + 30 for ps, pe in clean_phrases)
+            note_lyrics[mi] = "+" if (same_p and (st - mono[mi - 1][1]) <= 2 * TARGET_TPB) else "oh"
+    for ps, pe in clean_phrases:
+        for mi, (st, _, _, _) in enumerate(mono):
+            if ps <= st <= pe + 30:
+                if note_lyrics[mi] == "+":
+                    note_lyrics[mi] = "oh"
+                break
+
     raw_evs: List[Tuple[int, int, mido.Message]] = []
     for ps, pe in clean_phrases:
-        raw_evs.append((ps, 0, mido.Message("note_on", note=105, velocity=100, time=0)))
+        raw_evs.append((ps, 1, mido.Message("note_on", note=105, velocity=100, time=0)))
         raw_evs.append((pe, 0, mido.Message("note_off", note=105, velocity=0, time=0)))
-    for tk, txt in lyrics:
-        raw_evs.append((tk, 1, mido.MetaMessage("lyrics", text=txt, time=0)))
-    for st, en, pitch, vel in mono:
-        raw_evs.append((st, 2, mido.Message("note_on", note=pitch, velocity=vel, time=0)))
+    for (st, en, pitch, vel), lyr in zip(mono, note_lyrics):
+        raw_evs.append((st, 2, mido.MetaMessage("lyrics", text=lyr or "oh", time=0)))
+        raw_evs.append((st, 3, mido.Message("note_on", note=pitch, velocity=vel, time=0)))
         raw_evs.append((en, 0, mido.Message("note_off", note=pitch, velocity=0, time=0)))
     raw_evs.sort(key=lambda x: (x[0], x[1]))
 

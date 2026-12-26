@@ -303,3 +303,110 @@ def test_gui_server_import_clone_hero_zip_endpoint_and_security(tmp_path: Path) 
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_vocals_missing_lyrics_and_rb_percussion_repaired_for_honeycomb(tmp_path: Path) -> None:
+    """Regression test for Honeycomb-CLI `PART VOCALS: Vocal note found without lyrics`.
+
+    Covers both Clone Hero import (`_normalize_vocals_track` ignoring MIDI 96 tambourine &
+    snapping offset lyrics) and `prepare_ghwt_midi` repairing already-imported songs on export.
+    """
+    from scripts.import_clone_hero import _sanitize_vocals_track
+    import importlib
+
+    mod06 = importlib.import_module("scripts.06_compile_ghwt")
+
+    # 1. Clone Hero PART VOCALS with MIDI 96 tambourine, offset lyric (+20 ticks), and missing slide lyric
+    src_voc = mido.MidiTrack()
+    src_voc.append(mido.MetaMessage("track_name", name="PART VOCALS", time=0))
+    # Phrase 105 from 480..2400
+    src_voc.append(mido.Message("note_on", note=105, velocity=100, time=480))
+    # Note 1 at 480, lyric slightly offset at 500
+    src_voc.append(mido.Message("note_on", note=62, velocity=100, time=0))
+    src_voc.append(mido.MetaMessage("lyrics", text="Poi-", time=20))
+    src_voc.append(mido.Message("note_off", note=62, velocity=0, time=220))  # 720
+    # Note 2 at 740 (adjacent melisma slide with NO lyric!)
+    src_voc.append(mido.Message("note_on", note=64, velocity=100, time=20))
+    src_voc.append(mido.Message("note_off", note=64, velocity=0, time=220))  # 960
+    # Rock Band MIDI 96 tambourine hit at 1440 (must NOT be turned into a vocal melody note!)
+    src_voc.append(mido.Message("note_on", note=96, velocity=100, time=480))
+    src_voc.append(mido.Message("note_off", note=96, velocity=0, time=120))  # 1560
+    src_voc.append(mido.Message("note_off", note=105, velocity=0, time=840))  # 2400
+    src_voc.append(mido.MetaMessage("end_of_track", time=0))
+
+    norm = _sanitize_vocals_track(src_voc, scale=1.0, shift_ticks=0)
+    abs_t = 0
+    norm_lyrics = {}
+    norm_notes = []
+    for msg in norm:
+        abs_t += msg.time
+        if msg.type == "lyrics":
+            norm_lyrics[abs_t] = msg.text
+        elif msg.type == "note_on" and msg.velocity > 0 and 36 <= msg.note <= 84:
+            norm_notes.append((abs_t, msg.note))
+    assert len(norm_notes) == 2  # MIDI 96 tambourine dropped!
+    assert norm_lyrics[norm_notes[0][0]] == "Poi-"
+    assert norm_lyrics[norm_notes[1][0]] == "+"
+
+    # 2. Already-imported broken MIDI (simulating old importer that clamped MIDI 96 -> 84 + missing lyrics)
+    broken = mido.MidiFile(type=1, ticks_per_beat=480, charset="utf-8")
+    t0 = mido.MidiTrack([
+        mido.MetaMessage("track_name", name="TEMPO", time=0),
+        mido.MetaMessage("set_tempo", tempo=500000, time=0),
+        mido.MetaMessage("time_signature", numerator=4, denominator=4, time=0),
+        mido.MetaMessage("end_of_track", time=0),
+    ])
+    ev = mido.MidiTrack([
+        mido.MetaMessage("track_name", name="EVENTS", time=0),
+        mido.MetaMessage("text", text="[music_start]", time=0),
+        mido.MetaMessage("text", text="[section intro]", time=0),
+        mido.MetaMessage("text", text="[music_end]", time=4800),
+        mido.MetaMessage("text", text="[end]", time=480),
+        mido.MetaMessage("end_of_track", time=0),
+    ])
+    voc = mido.MidiTrack([
+        mido.MetaMessage("track_name", name="PART VOCALS", time=0),
+        # Phrase 1: phrase-initial note with NO lyric, followed by normal note with offset lyric, followed by slide
+        mido.Message("note_on", note=105, velocity=100, time=480),
+        mido.Message("note_on", note=60, velocity=100, time=0),
+        mido.Message("note_off", note=60, velocity=0, time=240),  # 720
+        mido.Message("note_on", note=62, velocity=100, time=120),  # 840
+        mido.MetaMessage("lyrics", text="son", time=25),  # 865 (offset +25 ticks)
+        mido.Message("note_off", note=62, velocity=0, time=215),  # 1080
+        mido.Message("note_on", note=64, velocity=100, time=20),  # 1100 (missing '+' slide)
+        mido.Message("note_off", note=64, velocity=0, time=220),  # 1320
+        mido.Message("note_off", note=105, velocity=0, time=60),  # 1380
+        # Isolated clamped MIDI 96 -> 84 short hit at 3000 with no lyric (should be dropped!)
+        mido.Message("note_on", note=105, velocity=100, time=1620),  # 3000
+        mido.Message("note_on", note=84, velocity=100, time=0),
+        mido.Message("note_off", note=84, velocity=0, time=120),  # 3120
+        mido.Message("note_off", note=105, velocity=0, time=60),
+        mido.MetaMessage("end_of_track", time=0),
+    ])
+    broken.tracks.extend([t0, ev, voc])
+    src_mid = tmp_path / "broken_vocals.mid"
+    dst_mid = tmp_path / "repaired_vocals.mid"
+    broken.save(str(src_mid))
+
+    # Repair via prepare_ghwt_midi (fast path, pad_ticks=1920)
+    mod06.prepare_ghwt_midi(src_mid, dst_mid, pad_ticks=1920, strip_accents=True)
+    rep = mido.MidiFile(str(dst_mid))
+    vtr = [t for t in rep.tracks if t.name == "PART VOCALS"][0]
+    abs_t = 0
+    rep_lyrics = {}
+    rep_notes = []
+    for msg in vtr:
+        abs_t += msg.time
+        if msg.type == "lyrics":
+            rep_lyrics[abs_t] = msg.text
+        elif msg.type == "note_on" and msg.velocity > 0 and 36 <= msg.note <= 84:
+            rep_notes.append((abs_t, msg.note))
+
+    # Isolated clamped pitch-84 tambourine hit was dropped; all 3 real notes have exact-tick lyrics!
+    assert len(rep_notes) == 3
+    for tk, _pitch in rep_notes:
+        assert tk in rep_lyrics and rep_lyrics[tk].strip() != ""
+    assert rep_lyrics[rep_notes[0][0]] == "oh"  # Never starts phrase on '+'
+    assert rep_lyrics[rep_notes[1][0]] == "son"  # Offset lyric snapped cleanly
+    assert rep_lyrics[rep_notes[2][0]] == "+"  # Adjacent melisma converted to '+'
+

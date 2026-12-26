@@ -167,6 +167,237 @@ def compute_lead_in_padding(
     return pad_ticks, pad_sec, float(first_note_sec)
 
 
+def repair_ghwt_vocals_track(
+    tr: mido.MidiTrack,
+    *,
+    tpb: int = 480,
+    strip_accents: bool = True,
+    accent_mode: str = "creative",
+) -> mido.MidiTrack:
+    """Repair a `PART VOCALS` track so Honeycomb-CLI never fails with missing-lyric vocal notes.
+
+    Guarantees:
+    - Every vocal melody note (MIDI 36..84) has a non-empty `lyrics` MetaMessage at its EXACT
+      `note_on` tick (snapping slightly offset lyrics within ±60 ticks, converting adjacent
+      lyric-less melisma/slide notes to `+`, dropping isolated clamped percussion hits at 84,
+      and falling back to `oh` for phrase-initial notes whose lyric was missing/stripped).
+    - Strict monophony on melody notes and non-overlapping Note 105 phrases enclosing all notes.
+    - No phrase starts on a `+` slide marker.
+    """
+    track_name = "PART VOCALS"
+    abs_t = 0
+    active: Dict[Tuple[int, int], Tuple[int, int]] = {}  # (ch, pitch) -> (st, vel)
+    intervals: List[Tuple[int, int, int, int, int]] = []  # (st, en, pitch, vel, ch)
+    lyrics_raw: List[Tuple[int, str]] = []
+    text_fallback_lyrics: List[Tuple[int, str]] = []
+    other_metas: List[Tuple[int, int, mido.Message]] = []
+
+    def _clean_lyric_text(raw_txt: str) -> str:
+        t = (raw_txt or "").strip()
+        if not t:
+            return ""
+        if strip_accents:
+            t = format_ghwt_ascii(t, mode=accent_mode).strip()
+        return t
+
+    for order_i, msg in enumerate(tr):
+        abs_t += msg.time
+        if msg.is_meta and msg.type == "track_name":
+            track_name = format_ghwt_ascii(msg.name, mode="plain") if strip_accents else msg.name
+            continue
+        if msg.is_meta and msg.type == "end_of_track":
+            continue
+        if msg.is_meta and msg.type == "lyrics":
+            cleaned = _clean_lyric_text(msg.text)
+            if cleaned:
+                lyrics_raw.append((abs_t, cleaned))
+            continue
+        if msg.is_meta and msg.type == "text":
+            raw_t = (msg.text or "").strip()
+            if raw_t and not (raw_t.startswith("[") and raw_t.endswith("]")):
+                cleaned = _clean_lyric_text(raw_t)
+                if cleaned:
+                    text_fallback_lyrics.append((abs_t, cleaned))
+                continue
+            nm = msg.copy(time=0)
+            if strip_accents:
+                nm = nm.copy(text=format_ghwt_ascii(nm.text, mode=accent_mode))
+            other_metas.append((abs_t, order_i, nm))
+            continue
+        if msg.type == "note_on" and msg.velocity > 0:
+            key = (int(getattr(msg, "channel", 0)), int(msg.note))
+            if key in active:
+                st_old, vel_old = active.pop(key)
+                if abs_t > st_old:
+                    intervals.append((st_old, abs_t, key[1], vel_old, key[0]))
+            active[key] = (abs_t, int(msg.velocity))
+        elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
+            key = (int(getattr(msg, "channel", 0)), int(msg.note))
+            if key in active:
+                st_old, vel_old = active.pop(key)
+                if abs_t > st_old:
+                    intervals.append((st_old, abs_t, key[1], vel_old, key[0]))
+        else:
+            other_metas.append((abs_t, order_i, msg.copy(time=0)))
+
+    for (ch, pitch), (st_old, vel_old) in active.items():
+        intervals.append((st_old, st_old + 60, pitch, vel_old, ch))
+
+    melody_raw = sorted([n for n in intervals if 36 <= n[2] <= 84], key=lambda x: (x[0], x[1]))
+    phrases_raw = sorted([n for n in intervals if n[2] == 105], key=lambda x: (x[0], x[1]))
+    special_notes = [n for n in intervals if n[2] in (106, 116)]
+
+    # Enforce strict monophony on melody notes
+    melody: List[Tuple[int, int, int, int, int]] = []
+    for st, en, pitch, vel, ch in melody_raw:
+        if melody:
+            pst, pen, pp, pv, pch = melody[-1]
+            if st < pen + 4:
+                if st <= pst + 15:
+                    continue
+                melody[-1] = (pst, max(pst + 15, st - 4), pp, pv, pch)
+        melody.append((st, max(st + 15, en), pitch, vel, ch))
+
+    out_tr = mido.MidiTrack()
+    out_tr.append(mido.MetaMessage("track_name", name=track_name or "PART VOCALS", time=0))
+    if not melody:
+        out_tr.append(mido.MetaMessage("end_of_track", time=0))
+        return out_tr
+
+    # Merge explicit `lyrics` with fallback non-bracketed `text` events where no lyric tick exists
+    lyric_ticks_seen = {tk for tk, _ in lyrics_raw}
+    all_lyrics: List[Tuple[int, str]] = list(lyrics_raw)
+    for tk, txt in text_fallback_lyrics:
+        if tk not in lyric_ticks_seen:
+            all_lyrics.append((tk, txt))
+            lyric_ticks_seen.add(tk)
+    all_lyrics.sort(key=lambda x: x[0])
+
+    # Build clean phrase boundaries first so we know whether two notes share a phrase
+    clean_phrases: List[Tuple[int, int, int, int, int]] = []
+    for ps, pe, pp, pv, pch in phrases_raw:
+        if clean_phrases and ps < clean_phrases[-1][1] + 15:
+            prev = clean_phrases[-1]
+            clean_phrases[-1] = (prev[0], max(prev[1], pe), prev[2], prev[3], prev[4])
+        else:
+            clean_phrases.append((ps, pe, pp, pv, pch))
+
+    def _same_phrase(prev_en: int, cur_st: int) -> bool:
+        if not clean_phrases:
+            return (cur_st - prev_en) <= 2 * tpb
+        for ps, pe, _, _, _ in clean_phrases:
+            if ps <= prev_en <= pe + 20 and ps <= cur_st <= pe + 20:
+                return True
+        return False
+
+    # Pass 1 & 2: Match lyrics to melody notes (exact tick first, then nearest within ±60 ticks)
+    used_lyr = [False] * len(all_lyrics)
+    assigned_lyrics: List[Optional[str]] = [None] * len(melody)
+
+    # Pass 1: exact tick match
+    by_tick: Dict[int, List[int]] = {}
+    for l_idx, (ltk, _) in enumerate(all_lyrics):
+        by_tick.setdefault(ltk, []).append(l_idx)
+    for m_idx, (st, _, _, _, _) in enumerate(melody):
+        cand_list = by_tick.get(st)
+        if cand_list:
+            for l_idx in cand_list:
+                if not used_lyr[l_idx]:
+                    used_lyr[l_idx] = True
+                    assigned_lyrics[m_idx] = all_lyrics[l_idx][1]
+                    break
+
+    # Pass 2: snap nearest unused lyric within ±60 ticks (1/8 beat)
+    snap_tol = max(30, int(round(tpb / 8)))
+    for m_idx, (st, _, _, _, _) in enumerate(melody):
+        if assigned_lyrics[m_idx] is not None:
+            continue
+        best_l = -1
+        best_dist = snap_tol + 1
+        for l_idx, (ltk, _) in enumerate(all_lyrics):
+            if used_lyr[l_idx]:
+                continue
+            d = abs(ltk - st)
+            if d <= snap_tol and d < best_dist:
+                best_dist = d
+                best_l = l_idx
+        if best_l >= 0:
+            used_lyr[best_l] = True
+            assigned_lyrics[m_idx] = all_lyrics[best_l][1]
+
+    # Pass 3: Resolve any remaining lyric-less melody notes
+    final_melody: List[Tuple[int, int, int, int, int]] = []
+    final_lyrics: List[str] = []
+    for m_idx, note_t in enumerate(melody):
+        st, en, pitch, vel, ch = note_t
+        lyr = assigned_lyrics[m_idx]
+        if lyr is None:
+            prev_gap = (st - final_melody[-1][1]) if final_melody else 999999
+            next_gap = (melody[m_idx + 1][0] - en) if (m_idx + 1 < len(melody)) else 999999
+            # Drop isolated short pitch-84 hits with no lyric (clamped Rock Band MIDI 96 tambourine)
+            if pitch == 84 and (en - st) <= 180 and prev_gap > 240 and next_gap > 240:
+                continue
+            if final_melody and prev_gap <= 2 * tpb and _same_phrase(final_melody[-1][1], st):
+                lyr = "+"
+            else:
+                lyr = "oh"
+        final_melody.append(note_t)
+        final_lyrics.append(lyr)
+
+    if not final_melody:
+        out_tr.append(mido.MetaMessage("end_of_track", time=0))
+        return out_tr
+
+    # Rebuild/validate Note 105 phrases enclosing every surviving melody note
+    surviving_phrases: List[Tuple[int, int, int, int, int]] = []
+    for ps, pe, pp, pv, pch in clean_phrases:
+        if any(ps <= m[0] and m[1] <= pe + 20 for m in final_melody):
+            surviving_phrases.append((ps, pe, pp, pv, pch))
+
+    if not surviving_phrases or not all(
+        any(ps <= m[0] and m[1] <= pe + 20 for ps, pe, _, _, _ in surviving_phrases) for m in final_melody
+    ):
+        surviving_phrases = []
+        p_st, p_en = final_melody[0][0], final_melody[0][1]
+        for m in final_melody[1:]:
+            if m[0] - p_en > 2 * tpb:
+                surviving_phrases.append((p_st, p_en + 15, 105, 100, 0))
+                p_st = m[0]
+            p_en = max(p_en, m[1])
+        surviving_phrases.append((p_st, p_en + 15, 105, 100, 0))
+
+    # Never allow the first note of a Note 105 phrase to be a '+' pitch-slide marker
+    for ps, pe, _, _, _ in surviving_phrases:
+        for idx_m, m in enumerate(final_melody):
+            if ps <= m[0] <= pe + 20:
+                if final_lyrics[idx_m] == "+":
+                    final_lyrics[idx_m] = "oh"
+                break
+
+    # Emit sorted events: 0=note_off, 1=phrase 105 note_on, 2=lyrics/meta, 3=melody/special note_on
+    tr_evs: List[Tuple[int, int, mido.Message]] = []
+    for ps, pe, pp, pv, pch in surviving_phrases:
+        tr_evs.append((ps, 1, mido.Message("note_on", note=pp, velocity=pv, channel=pch, time=0)))
+        tr_evs.append((pe, 0, mido.Message("note_off", note=pp, velocity=0, channel=pch, time=0)))
+    for ev_t, _, nm in other_metas:
+        tr_evs.append((ev_t, 2, nm))
+    for (st, en, pitch, vel, ch), lyr in zip(final_melody, final_lyrics):
+        tr_evs.append((st, 2, mido.MetaMessage("lyrics", text=lyr, time=0)))
+        tr_evs.append((st, 3, mido.Message("note_on", note=pitch, velocity=vel, channel=ch, time=0)))
+        tr_evs.append((en, 0, mido.Message("note_off", note=pitch, velocity=0, channel=ch, time=0)))
+    for st, en, pitch, vel, ch in special_notes:
+        tr_evs.append((st, 3, mido.Message("note_on", note=pitch, velocity=vel, channel=ch, time=0)))
+        tr_evs.append((en, 0, mido.Message("note_off", note=pitch, velocity=0, channel=ch, time=0)))
+
+    tr_evs.sort(key=lambda x: (x[0], x[1]))
+    last_t = 0
+    for ev_t, _, ev_msg in tr_evs:
+        out_tr.append(ev_msg.copy(time=max(0, ev_t - last_t)))
+        last_t = ev_t
+    out_tr.append(mido.MetaMessage("end_of_track", time=0))
+    return out_tr
+
+
 def prepare_ghwt_midi(
     src_mid_path: Path,
     dst_mid_path: Path,
@@ -244,6 +475,13 @@ def prepare_ghwt_midi(
                 new_tr.append(ev_msg.copy(time=max(0, ev_t - last_t)))
                 last_t = ev_t
             new_tr.append(mido.MetaMessage("end_of_track", time=0))
+            if tname == "PART VOCALS":
+                new_tr = repair_ghwt_vocals_track(
+                    new_tr,
+                    tpb=tpb,
+                    strip_accents=strip_accents,
+                    accent_mode=accent_mode,
+                )
             out.tracks.append(new_tr)
 
         out.save(str(dst_mid_path))
@@ -506,6 +744,13 @@ def prepare_ghwt_midi(
             new_tr.append(ev_msg.copy(time=max(0, ev_t - last_t)))
             last_t = ev_t
         new_tr.append(mido.MetaMessage("end_of_track", time=0))
+        if tname == "PART VOCALS":
+            new_tr = repair_ghwt_vocals_track(
+                new_tr,
+                tpb=tpb,
+                strip_accents=strip_accents,
+                accent_mode=accent_mode,
+            )
         out.tracks.append(new_tr)
 
     out.save(str(dst_mid_path))

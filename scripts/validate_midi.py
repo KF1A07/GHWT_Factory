@@ -247,10 +247,13 @@ def validate_midi_file(
             # Check lyrics & font sanitization
             abs_t = 0
             lyric_count = 0
+            lyric_ticks: set[int] = set()
             for msg in tr:
                 abs_t += msg.time
                 if msg.type == "lyrics":
                     lyric_count += 1
+                    if (msg.text or "").strip():
+                        lyric_ticks.add(abs_t)
                     if sanitize_hungarian_fonts and any(ch in _FORBIDDEN_GHWT_CHARS for ch in msg.text):
                         add(
                             "warning",
@@ -261,6 +264,16 @@ def validate_midi_file(
                         )
             if melody_sorted and lyric_count == 0:
                 add("error", "missing_vocal_lyrics", 0.0, "PART VOCALS", "PART VOCALS has notes but 0 lyric events.")
+            elif melody_sorted:
+                for s, _e, p in melody_sorted:
+                    if s not in lyric_ticks:
+                        add(
+                            "warning",
+                            "vocal_note_missing_lyric",
+                            tick_to_sec(s),
+                            "PART VOCALS",
+                            f"Vocal note (pitch {p}) at tick {s} has no lyric at its exact tick (auto-repaired on GHWT:DE export).",
+                        )
 
     # Merge upstream QA findings (BPM drift, low-confidence vocals, pitch outliers)
     if extra_findings:
