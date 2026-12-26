@@ -52,6 +52,7 @@
           <button class="hw-btn skin-btn" data-skin="obsidian" title="Obsidian Black / Molten Red">OBSIDIAN</button>
           <button class="hw-btn skin-btn" data-skin="teno" title="Teno OS Industrial Steel / CRT">TENO OS</button>
           <button class="hw-btn" id="btnLanSync" title="Sync / update a second Windows PC over WiFi/LAN or offline ZIP">&#8644; SYNC PC</button>
+          <button class="hw-btn ideas-nav-btn" id="btnOpenIdeas" title="Quick Ideas &amp; Improvement Pad (Alt+I) — jots down notes &amp; syncs privately"><span class="led-dot" id="ideasLed"></span> &#128161; IDEAS <span class="ideas-count-badge hidden" id="ideasBadge">0</span></button>
           <button class="hw-btn accent-btn" id="btnQuickGuide" title="How to use GHWT_Factory">? GUIDE</button>
         </div>
       </div>
@@ -1048,6 +1049,32 @@
               </div>
             </div>
 
+            <div class="song-timing-bar" id="songTimingBar">
+              <div class="preview-group">
+                <span class="micro-mono badge-dim">SONG BOUNDS:</span>
+                <label class="ed-timing-field" title="Minimum runway before first playable note on export. Leave blank for the default AUTO >= 2.5s bar-aligned rule; set 0 for no added lead-in.">
+                  <span class="micro-mono">BEFORE</span>
+                  <input type="number" id="edLeadInSec" class="ed-num-input" min="0" max="30" step="0.5" placeholder="2.5*" />
+                  <span class="micro-mono">s</span>
+                </label>
+                <button type="button" class="row-mini-btn" id="btnEdSetStartTrim" title="Trim dead intro audio before current playhead position (keeps lead-in rule afterward)">START @ &#9654; <span id="edStartTrimLbl">00:00</span></button>
+                <button type="button" class="row-mini-btn hidden" id="btnEdClearStartTrim" title="Clear start trim back to 00:00">&#10005;</button>
+              </div>
+              <div class="preview-group">
+                <label class="ed-timing-field" title="Seconds after the last playable note. Trims extra trailing glitch audio with a smooth fade-out, or pads silence if shorter. Leave blank for full audio.">
+                  <span class="micro-mono">AFTER</span>
+                  <input type="number" id="edOutroSec" class="ed-num-input" min="0" max="60" step="0.5" placeholder="FULL" />
+                  <span class="micro-mono">s</span>
+                </label>
+                <button type="button" class="row-mini-btn" id="btnEdSetSongEnd" title="Set exact song end time to current playhead position">END @ &#9654; <span id="edSongEndLbl">AUTO</span></button>
+                <button type="button" class="row-mini-btn" id="btnEdJumpEnd" title="Jump timeline to last note / end of song">&#9197; END</button>
+                <button type="button" class="row-mini-btn" id="btnEdFixTail" title="Quick fix for extra trailing time glitch: trim song cleanly to 3.0s after the last playable note">&#9889; FIX TAIL (3s)</button>
+                <button type="button" class="row-mini-btn" id="btnEdResetTiming" title="Reset Before &amp; After timing back to defaults (AUTO >= 2.5s lead-in, full audio end)">RESET</button>
+                <button type="button" class="hw-btn mini-btn action-run" id="btnEdApplyTiming" title="Save Before/After song bounds to blueprint.json &amp; update notes.mid EVENTS [end] (applied on GHWT:DE &amp; Clone Hero export)">&#10003; APPLY TIMING</button>
+              </div>
+              <div class="timing-summary-line micro-mono" id="edTimingSummary">LEAD-IN: AUTO (&ge;2.5s RULE) &middot; END: FULL AUDIO</div>
+            </div>
+
             <div class="editor-canvas-shell">
               <div class="canvas-corner-tag" id="editorStatusTag">PIANO ROLL // DAVINCI · J/K/L SHUTTLE · I/O RANGE · B BLADE · N SNAP · M MARKER · ? SHORTCUTS</div>
               <canvas id="noteEditorCanvas" width="1120" height="296"></canvas>
@@ -1247,6 +1274,125 @@
         <button type="button" class="hw-btn action-stop" id="btnDeleteMarker">DELETE</button>
         <button type="button" class="hw-btn" id="btnJumpMarker">JUMP HERE</button>
         <button type="button" class="hw-btn action-run" id="btnSaveMarker">SAVE MARKER</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Private Ideas & Improvement Feedback Modal -->
+  <div class="hw-modal-backdrop hidden" id="ideasModal">
+    <div class="rack-unit hw-modal-box ideas-box">
+      <span class="screw tl"></span><span class="screw tr"></span>
+      <span class="screw bl"></span><span class="screw br"></span>
+      <div class="deck-label-row">
+        <span class="engraved-cap">&#128161; IDEAS // PRIVATE IMPROVEMENT PAD</span>
+        <div class="ideas-header-controls">
+          <span class="status-pill" id="ideasSyncPill">LOCAL ONLY</span>
+          <button type="button" class="hw-btn mini-btn" id="btnIdeasToggleSetup" title="Connect with a Friend Pair Code or configure your private GitHub repo">&#9881; SYNC SETUP</button>
+          <button type="button" class="hw-btn mini-btn" id="btnIdeasSyncNow" title="Sync ideas &amp; replies with your private GitHub repo">&#8635; SYNC</button>
+          <button type="button" class="hw-btn mini-btn" id="btnCloseIdeas">CLOSE &#10005;</button>
+        </div>
+      </div>
+
+      <div class="modal-crt ideas-body">
+        <!-- Quick Capture Form (Always 1-click ready) -->
+        <div class="ideas-composer">
+          <div class="ideas-compose-row">
+            <input type="text" id="ideaTitleInput" class="crt-inline-input ideas-title-inp" maxlength="140" placeholder="Quick idea, bug, or improvement... (Ctrl+Enter to send)" />
+            <select id="ideaCategorySel" class="crt-inline-select" title="Category">
+              <option value="feature">&#10024; Feature</option>
+              <option value="bug">&#128027; Bug</option>
+              <option value="charting">&#127928; Charting</option>
+              <option value="ui">&#127899; UI / UX</option>
+              <option value="song">&#127925; Song</option>
+              <option value="other">&#128172; Note</option>
+            </select>
+            <select id="ideaPrioritySel" class="crt-inline-select" title="Priority">
+              <option value="normal">Normal</option>
+              <option value="high">&#9889; High</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+          <textarea id="ideaBodyInput" class="ideas-textarea" rows="2" maxlength="4000" placeholder="Optional details, steps, or what felt off..."></textarea>
+          <div class="ideas-compose-footer">
+            <label class="ideas-ctx-toggle" title="Attach the currently selected song, active tab &amp; playback timestamp">
+              <input type="checkbox" id="ideaAttachCtx" checked />
+              <span class="micro-mono" id="ideaCtxChip">NO SONG SELECTED</span>
+            </label>
+            <div class="ideas-compose-right">
+              <input type="text" id="ideaAuthorInput" class="crt-inline-input ideas-author-inp" maxlength="40" placeholder="Your name" title="Display name attached to your notes" />
+              <button type="button" class="hw-btn mini-btn action-run" id="btnAddIdea">+ SAVE IDEA</button>
+            </div>
+          </div>
+          <div class="micro-mono ideas-feedback-line" id="ideaFormFeedback"></div>
+        </div>
+
+        <!-- Collapsible Private Sync Setup Panel -->
+        <div class="ideas-setup-drawer hidden" id="ideasSetupDrawer">
+          <div class="ideas-security-banner">
+            <strong>ZERO SECRETS IN GIT · UPDATE-SAFE:</strong> Public repo cloners never see or access your notes. Sync credentials stay strictly local in <code>.ideas_sync.json</code> (gitignored, excluded from ZIPs/LAN, and preserved across every GitHub/LAN/ZIP update).
+          </div>
+          <div class="ideas-setup-tabs">
+            <button type="button" class="row-mini-btn active" id="btnIdeasTabFriend" data-setup-tab="friend">&#128279; FRIEND QUICK JOIN (1-STEP)</button>
+            <button type="button" class="row-mini-btn" id="btnIdeasTabOwner" data-setup-tab="owner">&#128274; OWNER PRIVATE REPO SETUP</button>
+            <span class="micro-mono ideas-setup-state" id="ideasSetupStateLbl"></span>
+          </div>
+
+          <!-- Friend Tab -->
+          <div class="ideas-setup-pane" id="ideasSetupFriend">
+            <p class="micro-mono" style="margin:0 0 6px;">Paste the private <code>GHWT-IDEA1....</code> Pair Code your friend sent you. Works across all future app updates — no GitHub account needed!</p>
+            <div class="ideas-setup-row">
+              <input type="password" id="ideaPairCodeInput" class="crt-inline-input" style="flex:2;" placeholder="Paste GHWT-IDEA1.... Pair Code here" autocomplete="off" />
+              <input type="text" id="ideaPairNameInput" class="crt-inline-input" style="flex:0.8;" maxlength="40" placeholder="Your name (optional)" />
+              <button type="button" class="hw-btn mini-btn action-run" id="btnConnectPairCode">&#128279; CONNECT &amp; SYNC</button>
+            </div>
+          </div>
+
+          <!-- Owner Tab -->
+          <div class="ideas-setup-pane hidden" id="ideasSetupOwner">
+            <ol class="ideas-owner-steps">
+              <li>Create one empty <strong>Private</strong> repo on GitHub (e.g. <code>KF1A07/GHWT_Factory_Ideas</code>). Public repos are refused automatically.</li>
+              <li>Create a <strong>Fine-Grained PAT</strong> at GitHub Settings &rarr; Developer Settings &rarr; locked strictly to <em>Only that private repo</em> with <strong>Issues: Read &amp; Write</strong> (everything else <em>No access</em>).</li>
+              <li>Save below, then click <strong>GENERATE FRIEND PAIR CODE</strong> and send it privately to your friend.</li>
+            </ol>
+            <div class="ideas-setup-row">
+              <input type="text" id="ideaOwnerRepoInput" class="crt-inline-input" placeholder="Private repo (e.g. KF1A07/GHWT_Factory_Ideas)" />
+              <input type="password" id="ideaOwnerTokenInput" class="crt-inline-input" placeholder="Fine-Grained PAT (github_pat_...)" autocomplete="off" />
+              <input type="text" id="ideaOwnerNameInput" class="crt-inline-input" style="max-width:130px;" maxlength="40" placeholder="Your name" value="Owner" />
+              <button type="button" class="hw-btn mini-btn action-run" id="btnSaveOwnerSync">&#10003; TEST &amp; SAVE</button>
+            </div>
+            <div class="ideas-pair-gen-box hidden" id="ideasPairGenBox">
+              <div class="micro-mono" style="margin-bottom:5px;color:var(--accent-bright);">SEND TO FRIEND (DM PRIVATELY — NEVER COMMIT):</div>
+              <div class="ideas-setup-row">
+                <input type="text" id="ideaGenFriendName" class="crt-inline-input" style="max-width:150px;" maxlength="40" placeholder="Friend's name" value="Friend" />
+                <input type="password" id="ideaGenFriendToken" class="crt-inline-input" placeholder="Optional separate friend PAT (leave blank to reuse yours)" autocomplete="off" />
+                <button type="button" class="hw-btn mini-btn accent-btn" id="btnGenPairCode">&#128203; GENERATE &amp; COPY PAIR CODE</button>
+              </div>
+              <input type="text" id="ideaGeneratedPairCode" class="crt-inline-input hidden" readonly style="margin-top:6px;width:100%;font-family:Consolas,monospace;" />
+            </div>
+          </div>
+
+          <div class="ideas-setup-footer">
+            <span class="micro-mono" id="ideasSetupFeedback"></span>
+            <button type="button" class="hw-btn mini-btn action-stop hidden" id="btnDisconnectIdeas">&#9167; DISCONNECT SYNC</button>
+          </div>
+        </div>
+
+        <!-- Ideas List Filter & Feed -->
+        <div class="ideas-toolbar">
+          <div class="ideas-filter-pills">
+            <button type="button" class="row-mini-btn active" data-ideas-filter="open">OPEN (<span id="ideasOpenCnt">0</span>)</button>
+            <button type="button" class="row-mini-btn" data-ideas-filter="done">DONE (<span id="ideasDoneCnt">0</span>)</button>
+            <button type="button" class="row-mini-btn" data-ideas-filter="all">ALL (<span id="ideasAllCnt">0</span>)</button>
+          </div>
+          <div class="ideas-toolbar-right">
+            <button type="button" class="row-mini-btn hidden" id="btnPushLocalIdeas" title="Upload local-only drafts created before linking">&#11014; PUSH LOCAL DRAFTS</button>
+            <span class="micro-mono badge-dim" id="ideasLastSyncLbl">LOCAL SCRATCHPAD</span>
+          </div>
+        </div>
+
+        <div class="ideas-list" id="ideasList">
+          <div class="ideas-empty micro-mono">No ideas yet. Type a quick improvement note above!</div>
+        </div>
       </div>
     </div>
   </div>

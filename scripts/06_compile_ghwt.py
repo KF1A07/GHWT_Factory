@@ -50,6 +50,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 from scripts.chord_analyzer import make_clean_slug, strip_download_junk
 from scripts.common import PROJECT_ROOT, SongBlueprint, bootstrap_env, load_config, resolve_paths
 from scripts.hu_syllabify import format_ghwt_ascii, strip_accents_ascii
+from scripts.midi_editor import compute_song_timing_plan
 from scripts.validate_midi import _build_tick_to_sec_converter
 
 HONEYCOMB_CLI_URL = (
@@ -172,55 +173,336 @@ def prepare_ghwt_midi(
     pad_ticks: int = 0,
     strip_accents: bool = True,
     accent_mode: str = "creative",
+    trim_start_ticks: int = 0,
+    end_tick: Optional[int] = None,
 ) -> None:
-    """Copy `notes.mid` to `dst_mid_path`, converting accents to pure ASCII (`accent_mode`) and shifting by `pad_ticks`."""
+    """Copy `notes.mid` to `dst_mid_path`, formatting accents, shifting by `pad_ticks - trim_start_ticks`, and trimming at `end_tick`."""
     try:
         src = mido.MidiFile(str(src_mid_path), charset="utf-8")
     except UnicodeDecodeError:
         src = mido.MidiFile(str(src_mid_path), charset="latin-1")
 
-    out = mido.MidiFile(type=src.type, ticks_per_beat=src.ticks_per_beat, charset="utf-8")
+    tpb = src.ticks_per_beat or 480
+    pad_t = max(0, int(pad_ticks))
+    trim_t = max(0, int(trim_start_ticks))
+    cut_end_t = int(end_tick) if end_tick is not None else None
+    out = mido.MidiFile(type=src.type, ticks_per_beat=tpb, charset="utf-8")
+
+    def _clean_meta(msg: mido.Message) -> mido.Message:
+        new_msg = msg.copy(time=0)
+        if strip_accents and new_msg.is_meta:
+            if new_msg.type in ("lyrics", "text"):
+                new_msg = new_msg.copy(text=format_ghwt_ascii(new_msg.text, mode=accent_mode))
+            elif new_msg.type == "track_name":
+                new_msg = new_msg.copy(name=format_ghwt_ascii(new_msg.name, mode="plain"))
+        return new_msg
+
+    # Fast, exact path when neither start-trim nor end-cut is active
+    if trim_t <= 0 and cut_end_t is None:
+        for tr_idx, tr in enumerate(src.tracks):
+            tname = ""
+            for msg in tr:
+                if msg.type == "track_name":
+                    tname = msg.name.strip().upper()
+                    break
+
+            abs_events: List[Tuple[int, int, mido.Message]] = []
+            abs_t = 0
+            for order_i, msg in enumerate(tr):
+                abs_t += msg.time
+                if msg.type == "end_of_track":
+                    continue
+
+                new_msg = _clean_meta(msg)
+                shifted_t = abs_t
+                if pad_t > 0:
+                    keep_at_zero = (
+                        (new_msg.is_meta and new_msg.type == "track_name")
+                        or (
+                            tr_idx == 0
+                            and abs_t == 0
+                            and new_msg.is_meta
+                            and new_msg.type in ("set_tempo", "time_signature")
+                        )
+                        or (
+                            tname == "EVENTS"
+                            and abs_t == 0
+                            and new_msg.is_meta
+                            and new_msg.type == "text"
+                            and new_msg.text.strip().lower() == "[music_start]"
+                        )
+                    )
+                    if not keep_at_zero:
+                        shifted_t = abs_t + pad_t
+
+                abs_events.append((shifted_t, order_i, new_msg))
+
+            abs_events.sort(key=lambda x: (x[0], x[1]))
+            new_tr = mido.MidiTrack()
+            last_t = 0
+            for ev_t, _, ev_msg in abs_events:
+                new_tr.append(ev_msg.copy(time=max(0, ev_t - last_t)))
+                last_t = ev_t
+            new_tr.append(mido.MetaMessage("end_of_track", time=0))
+            out.tracks.append(new_tr)
+
+        out.save(str(dst_mid_path))
+        return
+
+    # Full start-trim / end-trim path: preserves paired notes, Track 0 tempo state at trim_t, and valid EVENTS/VOCALS
+    exported_end_t: Optional[int] = (
+        max(4 * tpb, (cut_end_t - trim_t) + pad_t) if cut_end_t is not None else None
+    )
+
+    def _map_tick(src_t: int) -> int:
+        return max(0, (src_t - trim_t) + pad_t)
 
     for tr_idx, tr in enumerate(src.tracks):
         tname = ""
+        track_name_msg: Optional[mido.Message] = None
         for msg in tr:
             if msg.type == "track_name":
                 tname = msg.name.strip().upper()
+                track_name_msg = _clean_meta(msg)
                 break
 
-        abs_events: List[Tuple[int, int, mido.Message]] = []
+        # Track 0: TEMPO map
+        if tr_idx == 0:
+            active_tempo: Optional[mido.Message] = None
+            active_ts: Optional[mido.Message] = None
+            later_evs: List[Tuple[int, int, mido.Message]] = []
+            abs_t = 0
+            for order_i, msg in enumerate(tr):
+                abs_t += msg.time
+                if msg.is_meta and msg.type in ("track_name", "end_of_track"):
+                    continue
+                nm = _clean_meta(msg)
+                if nm.is_meta and nm.type == "set_tempo":
+                    if abs_t <= trim_t:
+                        active_tempo = nm
+                    elif cut_end_t is None or abs_t <= cut_end_t:
+                        later_evs.append((_map_tick(abs_t), order_i, nm))
+                elif nm.is_meta and nm.type == "time_signature":
+                    if abs_t <= trim_t:
+                        active_ts = nm
+                    elif cut_end_t is None or abs_t <= cut_end_t:
+                        later_evs.append((_map_tick(abs_t), order_i, nm))
+                elif abs_t >= trim_t and (cut_end_t is None or abs_t <= cut_end_t):
+                    later_evs.append((_map_tick(abs_t), order_i, nm))
+
+            t0_evs: List[Tuple[int, int, mido.Message]] = []
+            if track_name_msg is not None:
+                t0_evs.append((0, -10, track_name_msg))
+            if active_ts is not None:
+                t0_evs.append((0, -5, active_ts))
+            else:
+                t0_evs.append((0, -5, mido.MetaMessage("time_signature", numerator=4, denominator=4, time=0)))
+            if active_tempo is not None:
+                t0_evs.append((0, -4, active_tempo))
+            else:
+                t0_evs.append((0, -4, mido.MetaMessage("set_tempo", tempo=500000, time=0)))
+            t0_evs.extend(later_evs)
+            t0_evs.sort(key=lambda x: (x[0], x[1]))
+
+            new_tr = mido.MidiTrack()
+            last_t = 0
+            for ev_t, _, ev_msg in t0_evs:
+                new_tr.append(ev_msg.copy(time=max(0, ev_t - last_t)))
+                last_t = ev_t
+            new_tr.append(mido.MetaMessage("end_of_track", time=0))
+            out.tracks.append(new_tr)
+            continue
+
+        # Track: EVENTS
+        if tname == "EVENTS":
+            ev_list: List[Tuple[int, int, mido.Message]] = []
+            has_section = False
+            abs_t = 0
+            music_end_t = (
+                max(tpb, exported_end_t - tpb) if exported_end_t is not None else None
+            )
+            for order_i, msg in enumerate(tr):
+                abs_t += msg.time
+                if msg.is_meta and msg.type in ("track_name", "end_of_track"):
+                    continue
+                nm = _clean_meta(msg)
+                if nm.is_meta and nm.type == "text":
+                    low = nm.text.strip().lower()
+                    if low == "[music_start]":
+                        ev_list.append((0, -5, nm))
+                        continue
+                    if low in ("[music_end]", "[end]") and exported_end_t is not None:
+                        continue
+                    mapped_t = _map_tick(abs_t)
+                    if low.startswith("[section ") and low.endswith("]"):
+                        if cut_end_t is not None and abs_t > cut_end_t:
+                            continue
+                        if music_end_t is not None:
+                            mapped_t = min(mapped_t, max(0, music_end_t - 120))
+                        has_section = True
+                        ev_list.append((mapped_t, order_i, nm))
+                        continue
+                    if cut_end_t is not None and abs_t > cut_end_t:
+                        continue
+                    ev_list.append((mapped_t, order_i, nm))
+                elif cut_end_t is None or abs_t <= cut_end_t:
+                    ev_list.append((_map_tick(abs_t), order_i, nm))
+
+            if not any(m.is_meta and m.type == "text" and m.text.strip().lower() == "[music_start]" for _, _, m in ev_list):
+                ev_list.append((0, -5, mido.MetaMessage("text", text="[music_start]", time=0)))
+            if not has_section:
+                ev_list.append((0, -4, mido.MetaMessage("text", text="[section intro]", time=0)))
+            if exported_end_t is not None and music_end_t is not None:
+                ev_list.append((music_end_t, 1_000_000, mido.MetaMessage("text", text="[music_end]", time=0)))
+                ev_list.append((exported_end_t, 1_000_001, mido.MetaMessage("text", text="[end]", time=0)))
+
+            ev_list.sort(key=lambda x: (x[0], x[1]))
+            new_tr = mido.MidiTrack()
+            if track_name_msg is not None:
+                new_tr.append(track_name_msg.copy(time=0))
+            last_t = 0
+            for ev_t, _, ev_msg in ev_list:
+                new_tr.append(ev_msg.copy(time=max(0, ev_t - last_t)))
+                last_t = ev_t
+            new_tr.append(mido.MetaMessage("end_of_track", time=0))
+            out.tracks.append(new_tr)
+            continue
+
+        # Instrument & Vocal tracks: pair notes cleanly, clip to [trim_t, cut_end_t], then shift by pad_t
         abs_t = 0
+        active_notes: Dict[Tuple[int, int], Tuple[int, int]] = {}  # (ch, pitch) -> (start_tick, vel)
+        intervals: List[Tuple[int, int, int, int, int]] = []  # (st, et, pitch, vel, ch)
+        other_metas: List[Tuple[int, int, mido.Message]] = []
+
         for order_i, msg in enumerate(tr):
             abs_t += msg.time
-            if msg.type == "end_of_track":
+            if msg.is_meta and msg.type in ("track_name", "end_of_track"):
                 continue
+            if msg.type == "note_on" and msg.velocity > 0:
+                key = (int(getattr(msg, "channel", 0)), int(msg.note))
+                if key in active_notes:
+                    st_old, vel_old = active_notes.pop(key)
+                    if abs_t > st_old:
+                        intervals.append((st_old, abs_t, key[1], vel_old, key[0]))
+                active_notes[key] = (abs_t, int(msg.velocity))
+            elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
+                key = (int(getattr(msg, "channel", 0)), int(msg.note))
+                if key in active_notes:
+                    st_old, vel_old = active_notes.pop(key)
+                    if abs_t > st_old:
+                        intervals.append((st_old, abs_t, key[1], vel_old, key[0]))
+            else:
+                other_metas.append((abs_t, order_i, _clean_meta(msg)))
 
-            new_msg = msg.copy(time=0)
-            if strip_accents and new_msg.is_meta:
-                if new_msg.type in ("lyrics", "text"):
-                    cleaned = format_ghwt_ascii(new_msg.text, mode=accent_mode)
-                    new_msg = new_msg.copy(text=cleaned)
-                elif new_msg.type == "track_name":
-                    new_msg = new_msg.copy(name=format_ghwt_ascii(new_msg.name, mode="plain"))
+        for (ch, pitch), (st_old, vel_old) in active_notes.items():
+            intervals.append((st_old, st_old + 60, pitch, vel_old, ch))
 
-            # Shift all playable/musical events forward by `pad_ticks`, while keeping Track 0's
-            # initial tick-0 tempo/time-signature, track_name headers, and `[music_start]` anchored at 0.
-            shifted_t = abs_t
-            if pad_ticks > 0:
-                keep_at_zero = (
-                    (new_msg.is_meta and new_msg.type == "track_name")
-                    or (tr_idx == 0 and abs_t == 0 and new_msg.is_meta and new_msg.type in ("set_tempo", "time_signature"))
-                    or (tname == "EVENTS" and abs_t == 0 and new_msg.is_meta and new_msg.type == "text" and new_msg.text.strip().lower() == "[music_start]")
-                )
-                if not keep_at_zero:
-                    shifted_t = abs_t + pad_ticks
+        end_limit = (cut_end_t - 30) if cut_end_t is not None else None
+        kept_notes: List[Tuple[int, int, int, int, int]] = []
+        for st_s, et_s, pitch, vel, ch in intervals:
+            if trim_t > 0:
+                if et_s <= trim_t + 30:
+                    continue
+                st_s = max(trim_t, st_s)
+            if end_limit is not None:
+                if st_s >= end_limit - 30:
+                    continue
+                et_s = min(end_limit, et_s)
+            if et_s <= st_s + 15:
+                continue
+            new_st = _map_tick(st_s)
+            new_et = max(new_st + 30, _map_tick(et_s))
+            kept_notes.append((new_st, new_et, pitch, vel, ch))
 
-            abs_events.append((shifted_t, order_i, new_msg))
+        # On PART VOCALS, ensure Note 105 phrases stay non-overlapping and enclose every surviving vocal melody note
+        if tname == "PART VOCALS":
+            melody = sorted(
+                [n for n in kept_notes if 36 <= n[2] <= 84],
+                key=lambda x: (x[0], x[1]),
+            )
+            phrases = sorted(
+                [n for n in kept_notes if n[2] == 105],
+                key=lambda x: (x[0], x[1]),
+            )
+            special_v = [n for n in kept_notes if n[2] not in (105,) and not (36 <= n[2] <= 84)]
 
-        abs_events.sort(key=lambda x: (x[0], x[1]))
+            # Drop phrases that contain no surviving melody notes and ensure every melody note is covered
+            clean_phrases: List[Tuple[int, int, int, int, int]] = []
+            for ps, pe, p_pitch, p_vel, p_ch in phrases:
+                enclosed = [m for m in melody if ps <= m[0] and m[1] <= pe + 20]
+                if not enclosed:
+                    continue
+                if clean_phrases and ps < clean_phrases[-1][1] + 15:
+                    prev = clean_phrases[-1]
+                    clean_phrases[-1] = (prev[0], max(prev[1], pe), prev[2], prev[3], prev[4])
+                else:
+                    clean_phrases.append((ps, pe, p_pitch, p_vel, p_ch))
+
+            if melody and not all(any(ps <= m[0] and m[1] <= pe + 20 for ps, pe, _, _, _ in clean_phrases) for m in melody):
+                clean_phrases = []
+                p_st, p_en = melody[0][0], melody[0][1]
+                for m in melody[1:]:
+                    if m[0] - p_en > 2 * tpb:
+                        clean_phrases.append((p_st, p_en + 15, 105, 100, 0))
+                        p_st = m[0]
+                    p_en = max(p_en, m[1])
+                clean_phrases.append((p_st, p_en + 15, 105, 100, 0))
+
+            kept_notes = clean_phrases + melody + special_v
+
+            # Keep lyric events only within the surviving vocal window (matching surviving notes)
+            melody_starts = {m[0] for m in melody}
+            filtered_metas: List[Tuple[int, int, mido.Message]] = []
+            for src_t, order_i, nm in other_metas:
+                if nm.is_meta and nm.type == "lyrics":
+                    if src_t < trim_t or (end_limit is not None and src_t >= end_limit - 30):
+                        continue
+                    mt = _map_tick(src_t)
+                    if melody_starts and mt not in melody_starts:
+                        # Keep if within 30 ticks of a surviving melody note start
+                        if not any(abs(mt - ms) <= 30 for ms in melody_starts):
+                            continue
+                    filtered_metas.append((mt, order_i, nm))
+                elif src_t >= trim_t and (cut_end_t is None or src_t <= cut_end_t):
+                    filtered_metas.append((_map_tick(src_t), order_i, nm))
+            other_metas = filtered_metas
+        else:
+            other_metas = [
+                (_map_tick(src_t), order_i, nm)
+                for src_t, order_i, nm in other_metas
+                if src_t >= trim_t and (cut_end_t is None or src_t <= cut_end_t)
+            ]
+
+        # Enforce zero same-pitch overlaps after clipping
+        by_pitch: Dict[Tuple[int, int], List[Tuple[int, int, int, int, int]]] = {}
+        for item in kept_notes:
+            by_pitch.setdefault((item[4], item[2]), []).append(item)
+        dedup_notes: List[Tuple[int, int, int, int, int]] = []
+        for grp in by_pitch.values():
+            grp.sort(key=lambda x: (x[0], x[1]))
+            for item in grp:
+                if dedup_notes and dedup_notes[-1][2] == item[2] and dedup_notes[-1][4] == item[4]:
+                    prev = dedup_notes[-1]
+                    if item[0] < prev[1]:
+                        if item[0] <= prev[0] + 15:
+                            continue
+                        dedup_notes[-1] = (prev[0], max(prev[0] + 15, item[0] - 5), prev[2], prev[3], prev[4])
+                dedup_notes.append(item)
+
+        tr_evs: List[Tuple[int, int, mido.Message]] = []
+        for ev_t, order_i, nm in other_metas:
+            prio = 1 if (nm.is_meta and nm.type == "lyrics") else 2
+            tr_evs.append((ev_t, prio, nm))
+        for st_n, et_n, pitch, vel, ch in dedup_notes:
+            tr_evs.append((st_n, 3, mido.Message("note_on", note=pitch, velocity=vel, channel=ch, time=0)))
+            tr_evs.append((et_n, 0, mido.Message("note_off", note=pitch, velocity=0, channel=ch, time=0)))
+
+        tr_evs.sort(key=lambda x: (x[0], x[1]))
         new_tr = mido.MidiTrack()
+        if track_name_msg is not None:
+            new_tr.append(track_name_msg.copy(time=0))
         last_t = 0
-        for ev_t, _, ev_msg in abs_events:
+        for ev_t, _, ev_msg in tr_evs:
             new_tr.append(ev_msg.copy(time=max(0, ev_t - last_t)))
             last_t = ev_t
         new_tr.append(mido.MetaMessage("end_of_track", time=0))
@@ -229,19 +511,84 @@ def prepare_ghwt_midi(
     out.save(str(dst_mid_path))
 
 
-def prepend_silence_to_wav(src_wav: Path, dst_wav: Path, pad_sec: float) -> None:
-    """Write `dst_wav` with `pad_sec` seconds of digital silence prepended to `src_wav`."""
-    if pad_sec <= 1e-4:
+def _shape_audio_array(
+    data: np.ndarray,
+    sr: int,
+    *,
+    pad_sec: float = 0.0,
+    trim_start_sec: float = 0.0,
+    target_end_sec: Optional[float] = None,
+    fade_out_sec: float = 0.35,
+) -> np.ndarray:
+    """Apply optional start trim, end trim (with smooth cosine fade-out) or end silence pad, and lead-in silence."""
+    n_frames = int(data.shape[0])
+    n_ch = int(data.shape[1]) if data.ndim == 2 else 1
+    s0 = min(n_frames, max(0, int(round(max(0.0, float(trim_start_sec)) * float(sr)))))
+
+    trimmed_end = False
+    if target_end_sec is not None:
+        e_target = max(s0 + max(1, sr // 10), int(round(max(0.0, float(target_end_sec)) * float(sr))))
+        if e_target < n_frames:
+            seg = data[s0:e_target].copy()
+            trimmed_end = True
+        else:
+            seg = data[s0:n_frames].copy()
+            tail_pad = e_target - n_frames
+            if tail_pad > 0:
+                seg = np.vstack([seg, np.zeros((tail_pad, n_ch), dtype=np.float32)])
+    else:
+        seg = data[s0:].copy()
+
+    # Tiny 15ms fade-in when cutting inside audio so there is never an abrupt click
+    if s0 > 0 and len(seg) > 16:
+        fi_n = min(int(round(0.015 * float(sr))), len(seg) // 4)
+        if fi_n > 1:
+            ramp = np.linspace(0.0, 1.0, fi_n, dtype=np.float32)[:, None]
+            seg[:fi_n] *= ramp
+
+    # Smooth raised-cosine fade-out when trimming trailing audio
+    if trimmed_end and len(seg) > 32 and fade_out_sec > 0.0:
+        fo_n = min(int(round(float(fade_out_sec) * float(sr))), len(seg) // 4)
+        if fo_n > 1:
+            t_fade = np.linspace(0.0, np.pi, fo_n, dtype=np.float32)
+            ramp = (0.5 * (1.0 + np.cos(t_fade)))[:, None]
+            seg[-fo_n:] *= ramp
+
+    pad_frames = max(0, int(round(max(0.0, float(pad_sec)) * float(sr))))
+    if pad_frames > 0:
+        silence = np.zeros((pad_frames, n_ch), dtype=np.float32)
+        seg = np.vstack([silence, seg])
+    return seg
+
+
+def shape_wav_for_export(
+    src_wav: Path,
+    dst_wav: Path,
+    *,
+    pad_sec: float = 0.0,
+    trim_start_sec: float = 0.0,
+    target_end_sec: Optional[float] = None,
+    fade_out_sec: float = 0.35,
+) -> None:
+    """Write `dst_wav` shaped with optional start trim, end trim/pad, and lead-in silence."""
+    if pad_sec <= 1e-4 and trim_start_sec <= 1e-4 and target_end_sec is None:
         _link_or_copy(src_wav, dst_wav)
         return
     data, sr = sf.read(str(src_wav), dtype="float32", always_2d=True)
-    pad_frames = max(0, int(round(pad_sec * float(sr))))
-    if pad_frames <= 0:
-        _link_or_copy(src_wav, dst_wav)
-        return
-    silence = np.zeros((pad_frames, data.shape[1]), dtype=np.float32)
-    padded = np.vstack([silence, data])
-    sf.write(str(dst_wav), padded, sr, subtype="PCM_16")
+    shaped = _shape_audio_array(
+        data,
+        sr,
+        pad_sec=pad_sec,
+        trim_start_sec=trim_start_sec,
+        target_end_sec=target_end_sec,
+        fade_out_sec=fade_out_sec,
+    )
+    sf.write(str(dst_wav), shaped, sr, subtype="PCM_16")
+
+
+def prepend_silence_to_wav(src_wav: Path, dst_wav: Path, pad_sec: float) -> None:
+    """Write `dst_wav` with `pad_sec` seconds of digital silence prepended to `src_wav`."""
+    shape_wav_for_export(src_wav, dst_wav, pad_sec=pad_sec)
 
 
 def write_mixed_wav_with_lead_in(
@@ -249,8 +596,11 @@ def write_mixed_wav_with_lead_in(
     dst_wav: Path,
     pad_sec: float,
     target_sr: int = 44100,
+    trim_start_sec: float = 0.0,
+    target_end_sec: Optional[float] = None,
+    fade_out_sec: float = 0.35,
 ) -> bool:
-    """Mix weighted stereo WAV stems cleanly with `pad_sec` lead-in silence (zero clipping)."""
+    """Mix weighted stereo WAV stems cleanly with optional start/end trim and `pad_sec` lead-in silence (zero clipping)."""
     tracks: List[Tuple[np.ndarray, float]] = []
     sr = target_sr
     for path, weight in src_wavs:
@@ -272,11 +622,15 @@ def write_mixed_wav_with_lead_in(
     peak = float(np.max(np.abs(mixed))) if mixed.size else 0.0
     if peak > 0.98:
         mixed *= 0.98 / peak
-    pad_frames = max(0, int(round(max(0.0, pad_sec) * float(sr))))
-    if pad_frames > 0:
-        silence = np.zeros((pad_frames, 2), dtype=np.float32)
-        mixed = np.vstack([silence, mixed])
-    sf.write(str(dst_wav), mixed, sr, subtype="PCM_16")
+    shaped = _shape_audio_array(
+        mixed,
+        sr,
+        pad_sec=pad_sec,
+        trim_start_sec=trim_start_sec,
+        target_end_sec=target_end_sec,
+        fade_out_sec=fade_out_sec,
+    )
+    sf.write(str(dst_wav), shaped, sr, subtype="PCM_16")
     return True
 
 
@@ -475,7 +829,7 @@ def compile_ghwt_mod(
     config_path: Optional[Path] = None,
     out_root: Optional[Path] = None,
     allow_download: bool = True,
-    min_lead_in_sec: float = MIN_LEAD_IN_SECONDS,
+    min_lead_in_sec: Optional[float] = None,
 ) -> Dict[str, object]:
     """Compile `ready_to_edit/<slug>/` into a playable GHWT:DE `DATA\\MODS\\<checksum>\\` folder."""
     bootstrap_env()
@@ -507,9 +861,27 @@ def compile_ghwt_mod(
         info = sf.info(str(song_wav))
         duration_sec = float(info.frames) / float(info.samplerate) if info.samplerate else 0.0
 
-    # Guarantee >= 2.5s bar-aligned lead-in runway before the first playable note!
-    pad_ticks, pad_sec, orig_first_sec = compute_lead_in_padding(notes_mid, min_lead_in_sec=min_lead_in_sec)
-    preview_start_ms = detect_preview_start_ms(notes_mid, duration_sec) + int(round(pad_sec * 1000.0))
+    # Compute unified start/end timing plan (respects per-song Note Editor bounds + >= 2.5s default lead-in rule)
+    timing = compute_song_timing_plan(
+        notes_mid,
+        blueprint=blueprint,
+        audio_duration_sec=duration_sec if duration_sec > 0.0 else None,
+        song_work=work_dir,
+        default_min_lead_in_sec=MIN_LEAD_IN_SECONDS,
+        lead_in_override_sec=min_lead_in_sec,
+    )
+    pad_ticks = int(timing["pad_ticks"])
+    pad_sec = float(timing["pad_sec"])
+    trim_start_tick = int(timing["start_trim_tick"])
+    trim_start_sec = float(timing["start_trim_sec"])
+    target_audio_end_sec = timing["target_audio_end_sec"]
+    midi_cut_end_tick = int(timing["effective_end_tick"]) if timing["end_mode"] != "auto" else None
+    exported_dur_sec = float(timing["exported_duration_sec"])
+
+    raw_preview_ms = detect_preview_start_ms(notes_mid, float(timing["effective_end_sec"]))
+    preview_start_ms = max(0, int(round(raw_preview_ms - trim_start_sec * 1000.0 + pad_sec * 1000.0)))
+    max_prev_ms = max(0, int(round((exported_dur_sec - 30.0) * 1000.0)))
+    preview_start_ms = min(preview_start_ms, max_prev_ms)
 
     cache_root = paths.get("cache_dir") or (Path(__file__).resolve().parent.parent / ".cache")
     honeycomb_exe = find_or_install_honeycomb_cli(cache_root, allow_download=allow_download)
@@ -520,16 +892,18 @@ def compile_ghwt_mod(
     stage_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        # Prepare pure-ASCII, lead-in-shifted MIDI for Honeycomb-CLI
+        # Prepare pure-ASCII, timing-shaped MIDI for Honeycomb-CLI
         prepare_ghwt_midi(
             notes_mid,
             stage_dir / "notes.mid",
             pad_ticks=pad_ticks,
             strip_accents=True,
             accent_mode=accent_mode,
+            trim_start_ticks=trim_start_tick,
+            end_tick=midi_cut_end_tick,
         )
 
-        # Stage separated stems into Honeycomb-CLI's exact slot names (with matching lead-in silence).
+        # Stage separated stems into Honeycomb-CLI's exact slot names (with matching start/end timing).
         # Respect resolved `guitar_source` (`guitar` | `synth_keys` | `mix`) so when PART GUITAR is
         # charted to synth/piano (`other.wav`) or a guitar+synth mix, GHWT:DE's playable Guitar bus
         # actually carries that instrument (muting/unmuting authentically on misses, like Bohemian Rhapsody!)
@@ -543,6 +917,15 @@ def compile_ghwt_mod(
         oth_p = stems_dir / "other.wav"
         stage_jobs: List[Callable[[], None]] = []
 
+        def _stage_stem(src_p: Path, dst_p: Path) -> None:
+            shape_wav_for_export(
+                src_p,
+                dst_p,
+                pad_sec=pad_sec,
+                trim_start_sec=trim_start_sec,
+                target_end_sec=target_audio_end_sec,
+            )
+
         # Always stage Bass, Vocals, and Drums cleanly
         for src_name, dst_name in (
             ("bass.wav", "bass.wav"),
@@ -551,22 +934,16 @@ def compile_ghwt_mod(
         ):
             sp = stems_dir / src_name
             if sp.is_file():
-                stage_jobs.append(
-                    lambda s=sp, d=stage_dir / dst_name: prepend_silence_to_wav(s, d, pad_sec=pad_sec)
-                )
+                stage_jobs.append(lambda s=sp, d=stage_dir / dst_name: _stage_stem(s, d))
 
         if resolved_gtr_src == "synth_keys" and oth_p.is_file():
             # Playable Guitar bus = synth/piano (`other.wav`), Backing bus = `guitar.wav` (or silence)
-            stage_jobs.append(
-                lambda s=oth_p, d=stage_dir / "guitar.wav": prepend_silence_to_wav(s, d, pad_sec=pad_sec)
-            )
+            stage_jobs.append(lambda s=oth_p, d=stage_dir / "guitar.wav": _stage_stem(s, d))
             if gtr_p.is_file():
-                stage_jobs.append(
-                    lambda s=gtr_p, d=stage_dir / "song.wav": prepend_silence_to_wav(s, d, pad_sec=pad_sec)
-                )
+                stage_jobs.append(lambda s=gtr_p, d=stage_dir / "song.wav": _stage_stem(s, d))
             else:
                 stage_jobs.append(
-                    lambda d=stage_dir / "song.wav": write_silent_wav(d, duration_sec + pad_sec)
+                    lambda d=stage_dir / "song.wav": write_silent_wav(d, exported_dur_sec)
                 )
         elif resolved_gtr_src == "mix" and gtr_p.is_file() and oth_p.is_file():
             # Playable Guitar bus = balanced guitar + synth/piano sum; Backing = silence (zero audio doubling!)
@@ -575,26 +952,22 @@ def compile_ghwt_mod(
                     [(gtr_p, 1.0), (oth_p, 1.0)],
                     d,
                     pad_sec=pad_sec,
+                    trim_start_sec=trim_start_sec,
+                    target_end_sec=target_audio_end_sec,
                 )
             )
             stage_jobs.append(
-                lambda d=stage_dir / "song.wav": write_silent_wav(d, duration_sec + pad_sec)
+                lambda d=stage_dir / "song.wav": write_silent_wav(d, exported_dur_sec)
             )
         else:
             # Classic guitar-led routing: Guitar = `guitar.wav`, Backing = `other.wav`
             if gtr_p.is_file():
-                stage_jobs.append(
-                    lambda s=gtr_p, d=stage_dir / "guitar.wav": prepend_silence_to_wav(s, d, pad_sec=pad_sec)
-                )
+                stage_jobs.append(lambda s=gtr_p, d=stage_dir / "guitar.wav": _stage_stem(s, d))
             if oth_p.is_file():
-                stage_jobs.append(
-                    lambda s=oth_p, d=stage_dir / "song.wav": prepend_silence_to_wav(s, d, pad_sec=pad_sec)
-                )
+                stage_jobs.append(lambda s=oth_p, d=stage_dir / "song.wav": _stage_stem(s, d))
 
         if not stage_jobs and song_wav.is_file():
-            stage_jobs.append(
-                lambda s=song_wav, d=stage_dir / "song.wav": prepend_silence_to_wav(s, d, pad_sec=pad_sec)
-            )
+            stage_jobs.append(lambda s=song_wav, d=stage_dir / "song.wav": _stage_stem(s, d))
 
         if stage_jobs:
             with ThreadPoolExecutor(max_workers=5) as pool:
@@ -664,7 +1037,9 @@ def compile_ghwt_mod(
         validation["accent_mode"] = accent_mode
         validation["preview_start_ms"] = preview_start_ms
         validation["lead_in_added_sec"] = round(pad_sec, 3)
-        validation["first_note_sec"] = round(orig_first_sec + pad_sec, 3)
+        validation["first_note_sec"] = float(timing["exported_first_note_sec"])
+        validation["exported_duration_sec"] = round(exported_dur_sec, 3)
+        validation["timing"] = timing
         validation["honeycomb_log"] = (proc.stdout or "").strip()
         return validation
     finally:

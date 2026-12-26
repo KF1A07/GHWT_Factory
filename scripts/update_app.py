@@ -41,7 +41,16 @@ MAX_BACKUP_SNAPSHOTS = 5
 PROTECTED_TOP_DIRS = frozenset(
     {"inbox", "work", "ready_to_edit", "exports", ".venv", ".cache", ".git", ".claude", "OTHER", BACKUP_ROOT_DIR}
 )
-PROTECTED_EXACT_FILES = frozenset({UPDATE_SOURCE_FILE, UPDATE_STATE_FILE, "update_manifest.json"})
+PROTECTED_EXACT_FILES = frozenset(
+    {
+        UPDATE_SOURCE_FILE,
+        UPDATE_STATE_FILE,
+        "update_manifest.json",
+        ".ideas_sync.json",
+        ".ideas_local.json",
+        ".ideas_inbox.md",
+    }
+)
 PRESERVE_IF_EXISTS = frozenset({".env"})
 SKIP_DIR_NAMES = frozenset({"__pycache__", ".pytest_cache", ".locks"})
 SKIP_SUFFIXES = frozenset({".pyc", ".pyo", ".log", ".lock", ".incomplete"})

@@ -56,6 +56,16 @@ SKIP_DIR_NAMES = {"__pycache__", ".pytest_cache", ".venv", "blobs", "xet", "tree
 SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".lock", ".incomplete"}
 # Personal / local-only top-level directories that MUST NEVER be included in code-only bundles
 FORBIDDEN_CODE_TOP_DIRS = frozenset({"inbox", "work", "ready_to_edit", "exports", ".venv", ".update_backups"})
+# Local-only secret / state files that MUST NEVER be bundled into shareable ZIPs or LAN updates
+FORBIDDEN_ROOT_FILES = frozenset(
+    {
+        ".ideas_sync.json",
+        ".ideas_local.json",
+        ".ideas_inbox.md",
+        ".update_source",
+        ".update_state.json",
+    }
+)
 # Legacy / unused HuggingFace cache models that are no longer needed by the current pipeline
 SKIP_CACHE_PREFIXES = ("models--jonatasgrosman--wav2vec2",)
 
@@ -71,6 +81,8 @@ def _sha256_file(path: Path) -> str:
 def collect_bundle_files(root: Path = PROJECT_ROOT, include_models: bool = False) -> List[Path]:
     files: List[Path] = []
     for fname in INCLUDE_ROOT_FILES:
+        if fname in FORBIDDEN_ROOT_FILES:
+            continue
         p = root / fname
         if p.is_file():
             files.append(p)

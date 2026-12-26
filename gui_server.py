@@ -74,6 +74,20 @@ from scripts.hu_syllabify import (
     resolve_lyrics_language,
 )
 from scripts.import_clone_hero import import_clone_hero_zip
+from scripts.ideas_sync import (
+    add_idea,
+    add_idea_comment,
+    configure_sync,
+    connect_with_pair_code,
+    delete_local_idea,
+    disconnect_sync,
+    generate_friend_pair_code,
+    get_public_sync_status,
+    load_ideas,
+    push_local_only_ideas,
+    set_idea_status,
+    sync_ideas,
+)
 from scripts.update_app import (
     DEFAULT_GITHUB_BRANCH,
     DEFAULT_GITHUB_REPO,
@@ -84,9 +98,11 @@ from scripts.update_app import (
 from scripts.languages import UNKNOWN, normalize_language
 from scripts.midi_editor import (
     apply_track_note_edits,
+    get_song_timing,
     list_midi_backups,
     rechart_song_region,
     undo_last_midi_edit,
+    update_song_timing,
 )
 from scripts.online_lookup import (
     diagnose_song_issues,
@@ -727,6 +743,7 @@ class GHWTAppState:
         self.server_code_mtime = compute_backend_code_mtime(root)
         self.bind_host: str = "127.0.0.1"
         self.bind_port: int = 7860
+        self.ideas_http_fn: Any = None
         self.httpd: Optional[ThreadingHTTPServer] = None
         self._state_lock = threading.Lock()
         self._lan_cache_lock = threading.Lock()
@@ -1424,11 +1441,31 @@ def make_handler(app: GHWTAppState):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
-        def _send_json(self, data: Any, status: int = 200) -> None:
+        def _is_ideas_request_authorized(self) -> Tuple[bool, str]:
+            """Restrict /api/ideas/* strictly to loopback clients and same-machine browser origins."""
+            client_ip = str(self.client_address[0] if self.client_address else "")
+            if client_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                return False, "Ideas sync API is restricted to localhost (127.0.0.1) for security."
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin:
+                try:
+                    parsed_orig = urlparse(origin)
+                    if parsed_orig.scheme not in ("http", "https") or (parsed_orig.hostname or "").lower() not in (
+                        "127.0.0.1",
+                        "localhost",
+                        "::1",
+                    ):
+                        return False, "Cross-origin access to /api/ideas/* is blocked."
+                except Exception:
+                    return False, "Invalid Origin header."
+            return True, ""
+
+        def _send_json(self, data: Any, status: int = 200, *, private_local_only: bool = False) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.close_connection = True
             self.send_response(status)
-            self._send_cors_headers()
+            if not private_local_only:
+                self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
@@ -1459,7 +1496,15 @@ def make_handler(app: GHWTAppState):
             return json.loads(body.decode("utf-8")) if body else {}
 
         def do_OPTIONS(self) -> None:
+            parsed = urlparse(self.path)
+            path = unquote(parsed.path)
             self.close_connection = True
+            if path.startswith("/api/ideas"):
+                self.send_response(HTTPStatus.FORBIDDEN)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
             self.send_response(HTTPStatus.NO_CONTENT)
             self._send_cors_headers()
             self.send_header("Content-Length", "0")
@@ -1583,6 +1628,19 @@ def make_handler(app: GHWTAppState):
                 self.wfile.write(zip_bytes)
                 return
 
+            if path == "/api/ideas" or path == "/api/ideas/config":
+                ok_auth, auth_err = self._is_ideas_request_authorized()
+                if not ok_auth:
+                    self._send_json({"ok": False, "error": auth_err}, status=403, private_local_only=True)
+                    return
+                sync_info = get_public_sync_status(app.root)
+                if path == "/api/ideas/config":
+                    self._send_json({"ok": True, "sync": sync_info}, private_local_only=True)
+                    return
+                items = load_ideas(app.root)
+                self._send_json({"ok": True, "items": items, "sync": sync_info}, private_local_only=True)
+                return
+
             if path == "/api/queue":
                 self._send_json(app.jobs.get_queue_snapshot())
                 return
@@ -1685,12 +1743,17 @@ def make_handler(app: GHWTAppState):
                 try:
                     chart_data = extract_chart_for_preview(midi_path)
                     backup_count = len(list_midi_backups(slug, paths))
+                    try:
+                        timing_info = get_song_timing(slug, config_path=app.config_path)
+                    except Exception:
+                        timing_info = None
                     self._send_json(
                         {
                             "ok": True,
                             "slug": slug,
                             "backup_count": backup_count,
                             "chart_updated": midi_path.stat().st_mtime,
+                            "timing": timing_info,
                             **chart_data,
                         }
                     )
@@ -1990,6 +2053,170 @@ def make_handler(app: GHWTAppState):
                 self._send_json(res)
                 return
 
+            if path.startswith("/api/ideas"):
+                ok_auth, auth_err = self._is_ideas_request_authorized()
+                if not ok_auth:
+                    self._send_json({"ok": False, "error": auth_err}, status=403, private_local_only=True)
+                    return
+                payload = self._read_json_body()
+
+                if path == "/api/ideas":
+                    try:
+                        res = add_idea(
+                            title=str(payload.get("title") or ""),
+                            body=str(payload.get("body") or ""),
+                            category=str(payload.get("category") or "feature"),
+                            priority=str(payload.get("priority") or "normal"),
+                            author=str(payload.get("author") or ""),
+                            song_slug=str(payload.get("song_slug") or ""),
+                            active_tab=str(payload.get("active_tab") or ""),
+                            time_sec=payload.get("time_sec"),
+                            auto_sync=bool(payload.get("auto_sync", True)),
+                            app_root=app.root,
+                            http_fn=app.ideas_http_fn,
+                        )
+                        res["items"] = load_ideas(app.root)
+                        self._send_json(res, private_local_only=True)
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=400, private_local_only=True)
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=500, private_local_only=True)
+                    return
+
+                if path == "/api/ideas/sync":
+                    try:
+                        if bool(payload.get("push_local_only", False)):
+                            res = push_local_only_ideas(app_root=app.root, http_fn=app.ideas_http_fn)
+                        else:
+                            res = sync_ideas(app_root=app.root, http_fn=app.ideas_http_fn)
+                        status_code = 200 if res.get("ok") else 400
+                        self._send_json(res, status=status_code, private_local_only=True)
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=400, private_local_only=True)
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=502, private_local_only=True)
+                    return
+
+                if path == "/api/ideas/config":
+                    try:
+                        sync_info = configure_sync(
+                            repo=str(payload.get("repo") or ""),
+                            token=str(payload.get("token") or ""),
+                            author_name=str(payload.get("author_name") or "Owner"),
+                            role=str(payload.get("role") or "owner"),
+                            verify=bool(payload.get("verify", True)),
+                            allow_public=bool(payload.get("allow_public", False)),
+                            app_root=app.root,
+                            http_fn=app.ideas_http_fn,
+                        )
+                        pull_res = (
+                            sync_ideas(app_root=app.root, http_fn=app.ideas_http_fn)
+                            if bool(payload.get("sync_now", True))
+                            else {"items": load_ideas(app.root)}
+                        )
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "sync": get_public_sync_status(app.root),
+                                "items": pull_res.get("items", load_ideas(app.root)),
+                            },
+                            private_local_only=True,
+                        )
+                    except (ValueError, PermissionError, FileNotFoundError) as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=400, private_local_only=True)
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=502, private_local_only=True)
+                    return
+
+                if path == "/api/ideas/connect":
+                    try:
+                        connect_with_pair_code(
+                            str(payload.get("pair_code") or ""),
+                            author_name_override=str(payload.get("author_name") or ""),
+                            verify=bool(payload.get("verify", True)),
+                            app_root=app.root,
+                            http_fn=app.ideas_http_fn,
+                        )
+                        pull_res = sync_ideas(app_root=app.root, http_fn=app.ideas_http_fn)
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "sync": get_public_sync_status(app.root),
+                                "items": pull_res.get("items", load_ideas(app.root)),
+                                "pushed": pull_res.get("pushed", 0),
+                                "pulled": pull_res.get("pulled", 0),
+                            },
+                            private_local_only=True,
+                        )
+                    except (ValueError, PermissionError, FileNotFoundError) as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=400, private_local_only=True)
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=502, private_local_only=True)
+                    return
+
+                if path == "/api/ideas/pair_code":
+                    try:
+                        code = generate_friend_pair_code(
+                            friend_name=str(payload.get("friend_name") or "Friend"),
+                            friend_token=str(payload.get("friend_token") or ""),
+                            app_root=app.root,
+                        )
+                        self._send_json({"ok": True, "pair_code": code}, private_local_only=True)
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=400, private_local_only=True)
+                    return
+
+                if path == "/api/ideas/disconnect":
+                    sync_info = disconnect_sync(app.root)
+                    self._send_json(
+                        {"ok": True, "sync": sync_info, "items": load_ideas(app.root)},
+                        private_local_only=True,
+                    )
+                    return
+
+                parts = [p for p in path[len("/api/ideas/") :].split("/") if p]
+                if len(parts) == 2:
+                    idea_id, action = parts
+                    try:
+                        if action == "comment":
+                            res = add_idea_comment(
+                                idea_id,
+                                str(payload.get("body") or ""),
+                                author=str(payload.get("author") or ""),
+                                app_root=app.root,
+                                http_fn=app.ideas_http_fn,
+                            )
+                            res["items"] = load_ideas(app.root)
+                            self._send_json(res, private_local_only=True)
+                            return
+                        if action == "status":
+                            res = set_idea_status(
+                                idea_id,
+                                closed=bool(payload.get("closed", True)),
+                                app_root=app.root,
+                                http_fn=app.ideas_http_fn,
+                            )
+                            res["items"] = load_ideas(app.root)
+                            self._send_json(res, private_local_only=True)
+                            return
+                        if action == "delete":
+                            res = delete_local_idea(idea_id, app_root=app.root)
+                            res["items"] = load_ideas(app.root)
+                            self._send_json(res, private_local_only=True)
+                            return
+                    except FileNotFoundError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=404, private_local_only=True)
+                        return
+                    except (ValueError, PermissionError) as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=400, private_local_only=True)
+                        return
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=502, private_local_only=True)
+                        return
+
+                self._send_json({"ok": False, "error": f"Unknown ideas endpoint: {path}"}, status=404, private_local_only=True)
+                return
+
             if path == "/api/input/import_clone_hero_zip":
                 fname = Path((query.get("filename") or ["clone_hero_song.zip"])[0].strip()).name or "clone_hero_song.zip"
                 if not fname.lower().endswith(".zip"):
@@ -2239,7 +2466,49 @@ def make_handler(app: GHWTAppState):
                 midi_path = app.paths()["ready_to_edit"] / slug / "notes.mid"
                 if midi_path.is_file():
                     res["chart_updated"] = midi_path.stat().st_mtime
+                try:
+                    res["timing"] = get_song_timing(slug, config_path=app.config_path)
+                except Exception:
+                    pass
                 app.jobs.emit_log(f"CHART EDITED [{slug}]: {part} ({difficulty}, {len(notes)} notes)", level="ok")
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/chart/") and path.endswith("/timing"):
+                slug = path[len("/api/chart/") : -len("/timing")].strip("/")
+                if not _SAFE_SLUG_RE.match(slug):
+                    self._send_json({"error": "Invalid slug"}, status=400)
+                    return
+                payload = self._read_json_body()
+                try:
+                    res = update_song_timing(
+                        slug,
+                        lead_in_sec=payload.get("lead_in_sec"),
+                        start_trim_sec=float(payload.get("start_trim_sec") or 0.0),
+                        outro_sec=payload.get("outro_sec"),
+                        song_end_sec=payload.get("song_end_sec"),
+                        config_path=app.config_path,
+                    )
+                except FileNotFoundError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=404)
+                    return
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=400)
+                    return
+                except Exception as exc:
+                    app.jobs.emit_log(f"SONG TIMING ERROR [{slug}]: {exc}", level="err")
+                    self._send_json({"ok": False, "error": str(exc)}, status=500)
+                    return
+                midi_path = app.paths()["ready_to_edit"] / slug / "notes.mid"
+                if midi_path.is_file():
+                    res["chart_updated"] = midi_path.stat().st_mtime
+                tm = res.get("timing") or {}
+                app.jobs.emit_log(
+                    f"SONG TIMING [{slug}]: lead_in={'AUTO' if tm.get('lead_in_is_auto') else str(tm.get('lead_in_sec')) + 's'} "
+                    f"(+{tm.get('pad_sec', 0):.2f}s) | start_trim={tm.get('start_trim_sec', 0):.2f}s | "
+                    f"end={tm.get('effective_end_sec', 0):.2f}s ({tm.get('end_mode', 'auto')})",
+                    level="ok",
+                )
                 self._send_json(res)
                 return
 
@@ -2283,6 +2552,10 @@ def make_handler(app: GHWTAppState):
                 midi_path = app.paths()["ready_to_edit"] / slug / "notes.mid"
                 if midi_path.is_file():
                     res["chart_updated"] = midi_path.stat().st_mtime
+                try:
+                    res["timing"] = get_song_timing(slug, config_path=app.config_path)
+                except Exception:
+                    pass
                 app.jobs.emit_log(
                     f"RECHART REGION [{slug}]: {part} {start_sec:.2f}s..{end_sec:.2f}s",
                     level="ok",
@@ -2308,6 +2581,10 @@ def make_handler(app: GHWTAppState):
                     midi_path = app.paths()["ready_to_edit"] / slug / "notes.mid"
                     if midi_path.is_file():
                         res["chart_updated"] = midi_path.stat().st_mtime
+                    try:
+                        res["timing"] = get_song_timing(slug, config_path=app.config_path)
+                    except Exception:
+                        pass
                     app.jobs.emit_log(
                         f"CHART UNDO [{slug}]: restored backup ({res.get('backups_remaining', 0)} remaining)",
                         level="ok",

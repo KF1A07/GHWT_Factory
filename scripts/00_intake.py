@@ -510,7 +510,18 @@ def extract_metadata(song_dir: Path, audio_path: Path, slug: str) -> SongMeta:
     if meta_yaml.exists():
         loaded = yaml.safe_load(meta_yaml.read_text(encoding="utf-8")) or {}
         if isinstance(loaded, dict):
-            for k in ("artist", "title", "year", "genre", "language", "guitar_source"):
+            for k in (
+                "artist",
+                "title",
+                "year",
+                "genre",
+                "language",
+                "guitar_source",
+                "lead_in_sec",
+                "start_trim_sec",
+                "outro_sec",
+                "song_end_sec",
+            ):
                 if loaded.get(k) is not None:
                     meta_dict[k] = loaded[k]
 
@@ -547,6 +558,10 @@ def extract_metadata(song_dir: Path, audio_path: Path, slug: str) -> SongMeta:
         has_chords=(song_dir / "chords.txt").exists(),
         has_instruments_midi=instruments_mid.exists(),
         instruments_midi_path=str(instruments_mid.resolve()) if instruments_mid.exists() else None,
+        lead_in_sec=float(meta_dict["lead_in_sec"]) if meta_dict.get("lead_in_sec") is not None else None,
+        start_trim_sec=max(0.0, float(meta_dict.get("start_trim_sec") or 0.0)),
+        outro_sec=float(meta_dict["outro_sec"]) if meta_dict.get("outro_sec") is not None else None,
+        song_end_sec=float(meta_dict["song_end_sec"]) if meta_dict.get("song_end_sec") is not None else None,
     )
 
 

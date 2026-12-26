@@ -95,7 +95,15 @@
     editorFollowPlayhead: true,
     editorRegStartSec: null,
     editorRegEndSec: null,
+    editorTiming: null,
+    editorTimingDraft: null,
+    editorTimingDirty: false,
     editorDrag: null,
+    // Private Ideas & Feedback Pad
+    ideasItems: [],
+    ideasSync: null,
+    ideasFilter: "open",
+    ideasSyncing: false,
   };
 
   const STAGE_FRIENDLY = {
@@ -2344,6 +2352,14 @@
             return;
           }
         }
+        if (state.editorTimingDirty && (state.chartSlug === targetSlug || state.selectedSlug === targetSlug)) {
+          btnBuildGhwtMod.textContent = "APPLYING TIMING...";
+          const okTiming = await applySongTimingToServer();
+          if (!okTiming) {
+            setVfdLine("GHWT:DE COMPILE ABORTED — COULD NOT SAVE SONG TIMING BOUNDS.");
+            return;
+          }
+        }
         btnBuildGhwtMod.textContent = "COMPILING MOD...";
         setVfdLine(`COMPILING GHWT:DE MOD (.pak.xen + FSB4) FOR ${targetSlug.toUpperCase()}...`);
         const res = await apiPost(`/api/compile_ghwt/${encodeURIComponent(targetSlug)}`, {});
@@ -2403,6 +2419,14 @@
           const flushed = await flushUnsavedDraftsForSong(targetSlug, { quiet: false });
           if (!flushed) {
             setVfdLine("CLONE HERO EXPORT ABORTED — COULD NOT FLUSH UNSAVED EDITOR DRAFTS TO notes.mid.");
+            return;
+          }
+        }
+        if (state.editorTimingDirty && (state.chartSlug === targetSlug || state.selectedSlug === targetSlug)) {
+          btnExportCloneHero.textContent = "APPLYING TIMING...";
+          const okTiming = await applySongTimingToServer();
+          if (!okTiming) {
+            setVfdLine("CLONE HERO EXPORT ABORTED — COULD NOT SAVE SONG TIMING BOUNDS.");
             return;
           }
         }
@@ -4753,6 +4777,7 @@
     // keep the user's current working notes, selection, and undo history completely intact!
     if (!forceReload && key && state.editorLoadedKey === key && (state.editorDirty || state.editorNotes.length > 0)) {
       updateRegionLabels();
+      syncTimingUiFromChart(false);
       updateDraftIndicators();
       return;
     }
@@ -4784,6 +4809,7 @@
         state.editorNotes = normalizeEditorNotesList(draft.notes);
         setEditorDirty(true, true);
         updateRegionLabels();
+        syncTimingUiFromChart(false);
         return;
       }
     }
@@ -4793,6 +4819,200 @@
     state.editorNotes = normalizeEditorNotesList(raw);
     setEditorDirty(false, false);
     updateRegionLabels();
+    syncTimingUiFromChart(forceReload);
+  }
+
+  // ---- Song Start / End Timing Controls (Before Lead-In & After Outro / Glitch Tail Fix) ----
+  function fmtMMSSDec(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(s / 60);
+    const rem = s - m * 60;
+    return `${String(m).padStart(2, "0")}:${rem < 10 ? "0" : ""}${rem.toFixed(1)}`;
+  }
+
+  function computeLocalTimingPreview(baseTiming, draft) {
+    if (!baseTiming) return null;
+    const rawAudio = Number(baseTiming.audio_duration_sec || state.durationSec || 0);
+    const firstNote = Number(baseTiming.first_note_sec || 0);
+    const lastNote = Number(baseTiming.last_note_sec || 0);
+    const barSec = Math.max(0.2, Number(baseTiming.bar_sec || 2.0));
+    const defaultMinLead = Number(baseTiming.default_min_lead_in_sec || 2.5);
+
+    const leadIn = draft && draft.lead_in_sec !== null && draft.lead_in_sec !== undefined ? Math.max(0, Number(draft.lead_in_sec)) : null;
+    const startTrim = draft && draft.start_trim_sec ? Math.max(0, Math.min(Math.max(0, rawAudio - 1), Number(draft.start_trim_sec))) : 0;
+    const outro = draft && draft.outro_sec !== null && draft.outro_sec !== undefined ? Math.max(0, Number(draft.outro_sec)) : null;
+    const songEnd = draft && draft.song_end_sec !== null && draft.song_end_sec !== undefined ? Math.max(startTrim + 1, Number(draft.song_end_sec)) : null;
+
+    const postTrimFirst = Math.max(0, firstNote - startTrim);
+    const targetLead = leadIn === null ? defaultMinLead : leadIn;
+    let padBars = 0;
+    let padSec = 0;
+    if (targetLead > 0.001 && postTrimFirst < targetLead - 0.001) {
+      padBars = Math.max(1, Math.ceil((targetLead - postTrimFirst) / barSec));
+      padSec = padBars * barSec;
+    }
+
+    let effectiveEnd = rawAudio;
+    let endMode = "auto";
+    if (songEnd !== null) {
+      effectiveEnd = Math.max(startTrim + 1, songEnd);
+      endMode = "explicit";
+    } else if (outro !== null) {
+      const anchor = lastNote > startTrim ? lastNote : rawAudio;
+      effectiveEnd = Math.max(startTrim + 1, anchor + outro);
+      endMode = "outro";
+    } else {
+      effectiveEnd = Math.max(rawAudio, startTrim + 1);
+      endMode = "auto";
+    }
+
+    const rawTail = Math.max(0, rawAudio - lastNote);
+    const effTail = Math.max(0, effectiveEnd - lastNote);
+    const tailTrimmed = Math.max(0, rawAudio - effectiveEnd);
+    const tailPadded = Math.max(0, effectiveEnd - rawAudio);
+
+    return {
+      ...baseTiming,
+      lead_in_sec: leadIn,
+      lead_in_is_auto: leadIn === null,
+      start_trim_sec: Number(startTrim.toFixed(2)),
+      outro_sec: outro,
+      song_end_sec: songEnd,
+      end_mode: endMode,
+      pad_bars: padBars,
+      pad_sec: Number(padSec.toFixed(2)),
+      effective_end_sec: Number(effectiveEnd.toFixed(2)),
+      effective_tail_sec: Number(effTail.toFixed(2)),
+      tail_trimmed_sec: Number(tailTrimmed.toFixed(2)),
+      tail_padded_sec: Number(tailPadded.toFixed(2)),
+      exported_first_note_sec: Number((postTrimFirst + padSec).toFixed(2)),
+      exported_duration_sec: Number((Math.max(0, effectiveEnd - startTrim) + padSec).toFixed(2)),
+      tail_glitch_warning: endMode === "auto" && rawTail > 6.0,
+    };
+  }
+
+  function renderTimingSummary() {
+    const base = state.editorTiming;
+    const view = computeLocalTimingPreview(base, state.editorTimingDraft || base);
+    const sumEl = $("#edTimingSummary");
+    const stLbl = $("#edStartTrimLbl");
+    const clrSt = $("#btnEdClearStartTrim");
+    const endLbl = $("#edSongEndLbl");
+    const fixBtn = $("#btnEdFixTail");
+    const applyBtn = $("#btnEdApplyTiming");
+
+    if (!view) {
+      if (sumEl) {
+        sumEl.textContent = "LOAD A CONVERTED SONG TO EDIT BEFORE / AFTER TIMING BOUNDS.";
+        sumEl.classList.remove("timing-warn", "timing-dirty");
+      }
+      return;
+    }
+
+    if (stLbl) stLbl.textContent = view.start_trim_sec > 0 ? fmtMMSSDec(view.start_trim_sec) : "00:00";
+    if (clrSt) clrSt.classList.toggle("hidden", !(view.start_trim_sec > 0));
+    if (endLbl) {
+      endLbl.textContent =
+        view.end_mode === "explicit"
+          ? fmtMMSSDec(view.effective_end_sec)
+          : view.end_mode === "outro"
+            ? `+${Number(view.outro_sec).toFixed(1)}s`
+            : "AUTO";
+    }
+    if (fixBtn) fixBtn.classList.toggle("has-warn", Boolean(view.tail_glitch_warning));
+    if (applyBtn) applyBtn.classList.toggle("is-dirty", Boolean(state.editorTimingDirty));
+
+    if (sumEl) {
+      const leadDesc = view.lead_in_is_auto
+        ? `AUTO >=${view.default_min_lead_in_sec}s`
+        : `${Number(view.lead_in_sec).toFixed(1)}s`;
+      const padDesc =
+        view.pad_sec > 0
+          ? `+${Number(view.pad_sec).toFixed(1)}s (${view.pad_bars} bar${view.pad_bars === 1 ? "" : "s"}) -> 1st note ${fmtMMSSDec(view.exported_first_note_sec)}`
+          : `0s pad -> 1st note ${fmtMMSSDec(view.exported_first_note_sec)}`;
+      const trimStartPart = view.start_trim_sec > 0 ? ` · CUT START ${fmtMMSSDec(view.start_trim_sec)}` : "";
+
+      let endPart = `END ${fmtMMSSDec(view.effective_end_sec)} (tail +${Number(view.effective_tail_sec).toFixed(1)}s)`;
+      if (view.tail_trimmed_sec > 0.1) {
+        endPart += ` · TRIMS ${Number(view.tail_trimmed_sec).toFixed(1)}s TAIL`;
+      } else if (view.tail_padded_sec > 0.1) {
+        endPart += ` · ADDS +${Number(view.tail_padded_sec).toFixed(1)}s SILENCE`;
+      } else if (view.tail_glitch_warning) {
+        endPart += ` ⚠ EXTRA ${Number(view.raw_tail_sec).toFixed(1)}s AFTER LAST NOTE`;
+      }
+
+      const unsavedTag = state.editorTimingDirty ? " [UNSAVED — CLICK APPLY TIMING]" : "";
+      sumEl.textContent = `BEFORE: ${leadDesc} (${padDesc})${trimStartPart} | LAST NOTE ${fmtMMSSDec(view.last_note_sec)} · ${endPart}${unsavedTag}`;
+      sumEl.classList.toggle("timing-dirty", Boolean(state.editorTimingDirty));
+      sumEl.classList.toggle("timing-warn", !state.editorTimingDirty && Boolean(view.tail_glitch_warning));
+    }
+  }
+
+  function syncTimingUiFromChart(forceResetDraft = false) {
+    const t = state.chartData && state.chartData.timing ? state.chartData.timing : null;
+    const prevSlug = state.editorTiming && state.editorTiming._slug;
+    const curSlug = state.chartSlug || state.selectedSlug;
+    state.editorTiming = t ? { ...t, _slug: curSlug } : null;
+
+    if (forceResetDraft || !state.editorTimingDirty || prevSlug !== curSlug) {
+      state.editorTimingDraft = t
+        ? {
+            lead_in_sec: t.lead_in_sec ?? null,
+            start_trim_sec: Number(t.start_trim_sec || 0),
+            outro_sec: t.outro_sec ?? null,
+            song_end_sec: t.song_end_sec ?? null,
+          }
+        : null;
+      state.editorTimingDirty = false;
+      const inLead = $("#edLeadInSec");
+      const inOutro = $("#edOutroSec");
+      if (inLead) inLead.value = t && t.lead_in_sec !== null && t.lead_in_sec !== undefined ? String(t.lead_in_sec) : "";
+      if (inOutro) inOutro.value = t && t.outro_sec !== null && t.outro_sec !== undefined ? String(t.outro_sec) : "";
+    }
+    renderTimingSummary();
+  }
+
+  async function applySongTimingToServer(draftOverride = null) {
+    const slug = state.chartSlug || state.selectedSlug;
+    if (!slug || !state.chartData) return false;
+    const d = draftOverride || state.editorTimingDraft || {};
+    const btn = $("#btnEdApplyTiming");
+    const origTxt = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "APPLYING...";
+    }
+    try {
+      const res = await apiPost(`/api/chart/${encodeURIComponent(slug)}/timing`, {
+        lead_in_sec: d.lead_in_sec ?? null,
+        start_trim_sec: Number(d.start_trim_sec || 0),
+        outro_sec: d.outro_sec ?? null,
+        song_end_sec: d.song_end_sec ?? null,
+      });
+      if (res.chart) {
+        state.chartData = res.chart;
+        if (typeof res.backups_remaining === "number") state.chartData.backup_count = res.backups_remaining;
+        if (res.chart_updated) state.chartUpdatedAt = res.chart_updated;
+      }
+      if (res.timing) {
+        if (state.chartData) state.chartData.timing = res.timing;
+      }
+      state.editorTimingDirty = false;
+      syncTimingUiFromChart(true);
+      const tm = res.timing || {};
+      setVfdLine(
+        `SONG TIMING SAVED: LEAD-IN ${tm.lead_in_is_auto ? "AUTO >=2.5s" : tm.lead_in_sec + "s"} (+${Number(tm.pad_sec || 0).toFixed(1)}s) · END ${fmtMMSSDec(tm.effective_end_sec || 0)} (RE-EXPORT TO APPLY TO GAME).`
+      );
+      return true;
+    } catch (err) {
+      setVfdLine(`SONG TIMING ERROR: ${err.message}`);
+      return false;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+      }
+    }
   }
 
   // ---- Toggleable Audio Waveform Engine (Server API + Instant Web Audio Fallback) ----
@@ -4938,6 +5158,10 @@
     let dur = state.durationSec || 0;
     if (state.chartData && state.chartData.beats && state.chartData.beats.length) {
       dur = Math.max(dur, state.chartData.beats[state.chartData.beats.length - 1].t + 4);
+    }
+    const tm = computeLocalTimingPreview(state.editorTiming, state.editorTimingDraft || state.editorTiming);
+    if (tm) {
+      dur = Math.max(dur, Number(tm.audio_duration_sec || 0), Number(tm.effective_end_sec || 0) + 2);
     }
     return Math.max(30, dur);
   }
@@ -5176,6 +5400,80 @@
         if (x1 > x0) {
           ctx.fillStyle = "rgba(180, 110, 255, 0.45)";
           ctx.fillRect(x0, ED_RULER_H - 4, x1 - x0, 4);
+        }
+      }
+    }
+
+    // Song Start Trim / Song End Bounds visual overlay (shows trimmed intro/outro glitch tails & added silence)
+    const tmView = computeLocalTimingPreview(state.editorTiming, state.editorTimingDraft || state.editorTiming);
+    if (tmView) {
+      const audioEnd = Number(tmView.audio_duration_sec || state.durationSec || 0);
+      const stTrim = Number(tmView.start_trim_sec || 0);
+      const effEnd = Number(tmView.effective_end_sec || audioEnd);
+
+      // Dimmed trimmed-off intro region [0 .. start_trim_sec]
+      if (stTrim > 0.01) {
+        const sx0 = Math.max(ED_GUTTER_W, secToX(0));
+        const sx1 = Math.min(W, secToX(stTrim));
+        if (sx1 > sx0) {
+          ctx.fillStyle = "rgba(255, 72, 88, 0.14)";
+          ctx.fillRect(sx0, ED_RULER_H, sx1 - sx0, H - ED_RULER_H);
+        }
+        const bx = secToX(stTrim);
+        if (bx >= ED_GUTTER_W && bx <= W) {
+          ctx.save();
+          ctx.strokeStyle = "#2de65e";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(bx, ED_RULER_H);
+          ctx.lineTo(bx, H);
+          ctx.stroke();
+          ctx.fillStyle = "#2de65e";
+          ctx.fillRect(bx, 0, 36, 12);
+          ctx.fillStyle = "#041608";
+          ctx.font = "bold 9px Consolas, monospace";
+          ctx.fillText("START", bx + 3, 9);
+          ctx.restore();
+        }
+      }
+
+      // Dimmed trimmed-off trailing glitch region [effEnd .. audioEnd] or padded silence [audioEnd .. effEnd]
+      if (tmView.end_mode !== "auto" || tmView.tail_glitch_warning) {
+        if (tmView.end_mode !== "auto" && effEnd < audioEnd - 0.05) {
+          const tx0 = Math.max(ED_GUTTER_W, secToX(effEnd));
+          const tx1 = Math.min(W, secToX(audioEnd));
+          if (tx1 > tx0) {
+            ctx.fillStyle = "rgba(255, 72, 88, 0.17)";
+            ctx.fillRect(tx0, ED_RULER_H, tx1 - tx0, H - ED_RULER_H);
+          }
+        } else if (tmView.end_mode !== "auto" && effEnd > audioEnd + 0.05) {
+          const px0 = Math.max(ED_GUTTER_W, secToX(audioEnd));
+          const px1 = Math.min(W, secToX(effEnd));
+          if (px1 > px0) {
+            ctx.fillStyle = "rgba(88, 230, 255, 0.09)";
+            ctx.fillRect(px0, ED_RULER_H, px1 - px0, H - ED_RULER_H);
+          }
+        }
+        const ex = secToX(effEnd);
+        if (ex >= ED_GUTTER_W && ex <= W) {
+          ctx.save();
+          const endCol = tmView.end_mode !== "auto" ? "#ff6b6b" : "#ffbe3b";
+          ctx.strokeStyle = endCol;
+          ctx.lineWidth = 2;
+          ctx.setLineDash(tmView.end_mode !== "auto" ? [] : [5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(ex, ED_RULER_H);
+          ctx.lineTo(ex, H);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = endCol;
+          const lbl = tmView.end_mode !== "auto" ? "END" : "AUDIO";
+          const lw = lbl.length * 6 + 6;
+          ctx.fillRect(Math.max(ED_GUTTER_W, ex - lw), 0, lw, 12);
+          ctx.fillStyle = "#1a0808";
+          ctx.font = "bold 9px Consolas, monospace";
+          ctx.fillText(lbl, Math.max(ED_GUTTER_W + 2, ex - lw + 3), 9);
+          ctx.restore();
         }
       }
     }
@@ -5936,6 +6234,7 @@
     if (isActiveSong && lastRes) {
       if (lastRes.chart) {
         state.chartData = lastRes.chart;
+        if (lastRes.timing) state.chartData.timing = lastRes.timing;
         const bcnt = typeof lastRes.backups_remaining === "number" ? lastRes.backups_remaining : lastRes.backup_count;
         if (typeof bcnt === "number") state.chartData.backup_count = bcnt;
         if (lastRes.chart_updated) state.chartUpdatedAt = lastRes.chart_updated;
@@ -6153,56 +6452,18 @@
   async function saveEditorToMidi(quiet = false) {
     const slug = state.chartSlug || state.selectedSlug;
     if (!slug || !state.chartData) return false;
-    const btnEdMarkClose = $("#btnEdMarkClose");
-  if (btnEdMarkClose) {
-    btnEdMarkClose.classList.toggle("active", Boolean(state.editorMarkTooClose));
-    btnEdMarkClose.addEventListener("click", () => {
-      state.editorMarkTooClose = !state.editorMarkTooClose;
-      state._lastCloseBadgeKey = "";
-      state._lastCloseJumpTick = -1;
-      try { localStorage.setItem("ghwt_ed_mark_close", state.editorMarkTooClose ? "1" : "0"); } catch (_) {}
-      const audit = state.editorMarkTooClose
-        ? computeTooCloseNotes(state.editorNotes, state.previewInst, state.previewDiff, getEditorTpb())
-        : null;
-      updateTooCloseBadge(audit);
-      if (state.editorMarkTooClose && audit) {
-        setVfdLine(
-          audit.pairs.length
-            ? `MARKING ${audit.pairs.length} TOO-CLOSE NOTE SPOT(S) FOR ${state.previewDiff.toUpperCase()} (MIN GAP ${audit.rule.label}).`
-            : `SPACING CHECK ON: ALL ${state.previewDiff.toUpperCase()} NOTES MEET MIN GAP (${audit.rule.label}).`
-        );
-      } else {
-        setVfdLine("TOO-CLOSE SPACING MARKERS HIDDEN.");
-      }
-    });
-  }
-  const btnEdJumpClose = $("#btnEdJumpClose");
-  if (btnEdJumpClose) {
-    btnEdJumpClose.addEventListener("click", jumpToNextTooCloseNote);
-  }
-  const edCascadeMode = $("#edCascadeMode");
-  if (edCascadeMode) {
-    edCascadeMode.value = state.editorCascadeMode || "hard";
-    edCascadeMode.addEventListener("change", () => {
-      state.editorCascadeMode = edCascadeMode.value;
-      try { localStorage.setItem("ghwt_ed_cascade_mode", state.editorCascadeMode); } catch (_) {}
-      const labelMap = {
-        hard: "HARD -> MEDIUM & EASY (EXPERT STAYS DEFAULT)",
-        expert: "EXPERT -> HARD, MEDIUM & EASY",
-        off: "OFF (ONLY EDITED DIFFICULTY SAVED)",
-      };
-      setVfdLine(`CASCADE MODE: ${labelMap[state.editorCascadeMode] || state.editorCascadeMode.toUpperCase()}.`);
-    });
-  }
-
-  const btnEdSaveMidi = $("#btnEdSaveMidi");
+    const btnEdSaveMidi = $("#btnEdSaveMidi");
     const origTxt = btnEdSaveMidi ? btnEdSaveMidi.textContent : "";
     if (btnEdSaveMidi) {
       btnEdSaveMidi.disabled = true;
       btnEdSaveMidi.textContent = "SAVING...";
     }
     try {
-      return await flushUnsavedDraftsForSong(slug, { quiet, fallbackCurrent: true });
+      const notesOk = await flushUnsavedDraftsForSong(slug, { quiet, fallbackCurrent: true });
+      if (notesOk && state.editorTimingDirty && (state.chartSlug === slug || state.selectedSlug === slug)) {
+        await applySongTimingToServer();
+      }
+      return notesOk;
     } catch (err) {
       setVfdLine(`SAVE MIDI ERROR: ${err.message}`);
       return false;
@@ -6647,6 +6908,562 @@
     });
   }
 
+  // ==================== PRIVATE IDEAS & FEEDBACK PAD ====================
+  function getActiveTabLabel() {
+    const activeTabBtn = $(".hw-tab.active");
+    if (!activeTabBtn) return "";
+    return (activeTabBtn.textContent || activeTabBtn.dataset.tab || "").trim().slice(0, 40);
+  }
+
+  function refreshIdeaContextChip() {
+    const chip = $("#ideaCtxChip");
+    if (!chip) return;
+    const slug = state.selectedSlug || "";
+    const tabLbl = getActiveTabLabel();
+    const curSec = typeof getPlaybackPositionSec === "function" ? getPlaybackPositionSec() : 0;
+    if (!slug) {
+      chip.textContent = tabLbl ? `ATTACH CONTEXT: ${tabLbl}` : "ATTACH CURRENT TAB";
+      return;
+    }
+    const timePart = curSec > 0.2 ? ` · ${fmtMMSS(curSec)}` : "";
+    chip.textContent = `ATTACH: ${slug}${timePart}${tabLbl ? ` · ${tabLbl}` : ""}`;
+  }
+
+  function setIdeasFeedback(msg, isErr = false) {
+    const el = $("#ideaFormFeedback");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.classList.toggle("err", Boolean(isErr));
+  }
+
+  function setIdeasSetupFeedback(msg, isErr = false) {
+    const el = $("#ideasSetupFeedback");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.style.color = isErr ? "#ff6b78" : "var(--accent-bright)";
+  }
+
+  function formatShortDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function updateIdeasHeaderBadges() {
+    const sync = state.ideasSync || {};
+    const items = Array.isArray(state.ideasItems) ? state.ideasItems : [];
+    const openItems = items.filter((it) => it.remote_state !== "closed");
+    const doneItems = items.filter((it) => it.remote_state === "closed");
+    const pendingItems = items.filter((it) => it.sync_state === "pending_push" || it.sync_state === "error");
+    const localOnlyItems = items.filter((it) => it.sync_state === "local_only" && !it.remote_number);
+
+    const led = $("#ideasLed");
+    if (led) {
+      led.classList.toggle("active", Boolean(sync.enabled));
+    }
+    const badge = $("#ideasBadge");
+    if (badge) {
+      if (openItems.length > 0) {
+        badge.textContent = String(openItems.length);
+        badge.classList.remove("hidden");
+      } else {
+        badge.classList.add("hidden");
+      }
+    }
+    const pill = $("#ideasSyncPill");
+    if (pill) {
+      if (sync.enabled) {
+        pill.textContent = pendingItems.length > 0 ? `SYNCED · ${pendingItems.length} PENDING` : "PRIVATE SYNC ON";
+        pill.classList.add("ok");
+      } else {
+        pill.textContent = "LOCAL ONLY";
+        pill.classList.remove("ok");
+      }
+    }
+    const addBtn = $("#btnAddIdea");
+    if (addBtn) {
+      addBtn.textContent = sync.enabled ? "+ SAVE & SYNC" : "+ SAVE LOCALLY";
+    }
+    const authorInp = $("#ideaAuthorInput");
+    if (authorInp && !authorInp.value && sync.author_name) {
+      authorInp.value = sync.author_name;
+    }
+    if ($("#ideasOpenCnt")) $("#ideasOpenCnt").textContent = String(openItems.length);
+    if ($("#ideasDoneCnt")) $("#ideasDoneCnt").textContent = String(doneItems.length);
+    if ($("#ideasAllCnt")) $("#ideasAllCnt").textContent = String(items.length);
+
+    const pushLocalBtn = $("#btnPushLocalIdeas");
+    if (pushLocalBtn) {
+      if (sync.enabled && localOnlyItems.length > 0) {
+        pushLocalBtn.textContent = `\u2B06 PUSH ${localOnlyItems.length} LOCAL DRAFT${localOnlyItems.length === 1 ? "" : "S"}`;
+        pushLocalBtn.classList.remove("hidden");
+      } else {
+        pushLocalBtn.classList.add("hidden");
+      }
+    }
+
+    const lastSyncLbl = $("#ideasLastSyncLbl");
+    if (lastSyncLbl) {
+      if (sync.enabled) {
+        const when = sync.last_sync_at ? formatShortDate(sync.last_sync_at) : "never";
+        lastSyncLbl.textContent = `${sync.repo} · Synced ${when}`;
+      } else {
+        lastSyncLbl.textContent = "LOCAL SCRATCHPAD (NOT LINKED)";
+      }
+    }
+
+    const setupState = $("#ideasSetupStateLbl");
+    if (setupState) {
+      if (sync.enabled) {
+        setupState.textContent = `LINKED: ${sync.repo} (${sync.token_masked || "PAT"})`;
+      } else {
+        setupState.textContent = "NOT LINKED";
+      }
+    }
+    const disBtn = $("#btnDisconnectIdeas");
+    if (disBtn) disBtn.classList.toggle("hidden", !sync.enabled);
+    const pairBox = $("#ideasPairGenBox");
+    if (pairBox) pairBox.classList.toggle("hidden", !sync.enabled);
+    const ownerRepo = $("#ideaOwnerRepoInput");
+    if (ownerRepo && !ownerRepo.value && sync.repo) ownerRepo.value = sync.repo;
+    const ownerName = $("#ideaOwnerNameInput");
+    if (ownerName && sync.role === "owner" && sync.author_name) ownerName.value = sync.author_name;
+  }
+
+  function renderIdeasList() {
+    updateIdeasHeaderBadges();
+    const listEl = $("#ideasList");
+    if (!listEl) return;
+
+    const all = Array.isArray(state.ideasItems) ? state.ideasItems : [];
+    const filt = state.ideasFilter || "open";
+    const shown = all.filter((it) => {
+      if (filt === "open") return it.remote_state !== "closed";
+      if (filt === "done") return it.remote_state === "closed";
+      return true;
+    });
+
+    if (!shown.length) {
+      const msg = filt === "done"
+        ? "No completed ideas yet."
+        : "No open ideas yet. Jot down an idea above and hit Ctrl+Enter!";
+      listEl.innerHTML = `<div class="ideas-empty micro-mono">${escapeHtml(msg)}</div>`;
+      return;
+    }
+
+    listEl.innerHTML = shown.map((it) => {
+      const isClosed = it.remote_state === "closed";
+      const cat = String(it.category || "feature").toLowerCase();
+      const prio = String(it.priority || "normal").toLowerCase();
+      const numTag = it.remote_number ? `#${Number(it.remote_number)}` : "LOCAL";
+      let syncTag = "";
+      if (it.sync_state === "pending_push") syncTag = `<span class="idea-pill sync-pending">PENDING SYNC</span>`;
+      else if (it.sync_state === "error") syncTag = `<span class="idea-pill cat-bug" title="${escapeHtml(it.last_error || "")}">SYNC ERROR</span>`;
+      else if (isClosed) syncTag = `<span class="idea-pill sync-done">DONE</span>`;
+
+      const ctxParts = [];
+      if (it.song_slug) ctxParts.push(it.song_slug);
+      if (it.time_sec !== null && it.time_sec !== undefined) ctxParts.push(fmtMMSS(it.time_sec));
+      if (it.active_tab) ctxParts.push(it.active_tab);
+      const ctxHtml = ctxParts.length
+        ? `<button type="button" class="idea-ctx-link" data-jump-slug="${escapeHtml(it.song_slug || "")}" data-jump-sec="${it.time_sec !== null && it.time_sec !== undefined ? Number(it.time_sec) : ""}" title="Jump to this song &amp; timestamp">&#127925; ${escapeHtml(ctxParts.join(" · "))}</button>`
+        : "";
+
+      const comments = Array.isArray(it.comments) ? it.comments : [];
+      const commentsHtml = comments.length
+        ? `<div class="idea-comments">${comments.map((c) => (
+            `<div class="idea-comment-row"><strong>${escapeHtml(c.author || "User")}:</strong> ${escapeHtml(c.body || "")} <span class="micro-mono badge-dim">(${escapeHtml(formatShortDate(c.created_at))})</span></div>`
+          )).join("")}</div>`
+        : "";
+
+      const ghLinkHtml = (it.remote_url && String(it.remote_url).startsWith("https://github.com/"))
+        ? `<a class="row-mini-btn" href="${escapeHtml(it.remote_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">&#8599; GITHUB</a>`
+        : "";
+      const delHtml = !it.remote_number
+        ? `<button type="button" class="row-mini-btn" data-idea-del="${escapeHtml(it.local_id)}">&#128465; DELETE</button>`
+        : "";
+
+      return `
+        <div class="idea-card ${isClosed ? "is-closed" : ""} ${prio === "high" ? "is-high" : ""}" data-idea-id="${escapeHtml(it.local_id)}">
+          <div class="idea-card-head">
+            <div class="idea-badges">
+              <span class="idea-pill">${escapeHtml(numTag)}</span>
+              <span class="idea-pill cat-${escapeHtml(cat)}">${escapeHtml(cat)}</span>
+              ${prio === "high" ? `<span class="idea-pill prio-high">HIGH</span>` : ""}
+              ${syncTag}
+            </div>
+            <span class="micro-mono badge-dim">${escapeHtml(it.author || "Local")} · ${escapeHtml(formatShortDate(it.updated_at || it.created_at))}</span>
+          </div>
+          <div class="idea-title">${escapeHtml(it.title || "")}</div>
+          ${it.body ? `<div class="idea-body-txt">${escapeHtml(it.body)}</div>` : ""}
+          ${ctxHtml}
+          ${commentsHtml}
+          <div class="idea-card-actions">
+            <button type="button" class="row-mini-btn" data-idea-toggle-reply="${escapeHtml(it.local_id)}">&#128172; REPLY</button>
+            <button type="button" class="row-mini-btn" data-idea-status="${escapeHtml(it.local_id)}" data-next-closed="${isClosed ? "0" : "1"}">${isClosed ? "&#8634; REOPEN" : "&#10003; MARK DONE"}</button>
+            ${ghLinkHtml}
+            ${delHtml}
+          </div>
+          <div class="idea-reply-row hidden" id="replyRow_${escapeHtml(it.local_id)}">
+            <input type="text" class="crt-inline-input" maxlength="2000" placeholder="Write a quick reply..." data-reply-input="${escapeHtml(it.local_id)}" />
+            <button type="button" class="hw-btn mini-btn action-run" data-idea-send-reply="${escapeHtml(it.local_id)}">SEND</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  async function loadIdeasLocal(silent = false) {
+    try {
+      const res = await apiGet("/api/ideas");
+      state.ideasItems = Array.isArray(res.items) ? res.items : [];
+      state.ideasSync = res.sync || null;
+      renderIdeasList();
+    } catch (err) {
+      if (!silent) setIdeasFeedback(`Load error: ${err.message}`, true);
+    }
+  }
+
+  async function syncIdeasNow(pushLocalOnly = false) {
+    if (state.ideasSyncing) return;
+    const btn = $("#btnIdeasSyncNow");
+    state.ideasSyncing = true;
+    if (btn) { btn.disabled = true; btn.textContent = "SYNCING..."; }
+    setIdeasFeedback(pushLocalOnly ? "Uploading local drafts & syncing..." : "Syncing with private GitHub repo...");
+    try {
+      const res = await apiPost("/api/ideas/sync", { push_local_only: Boolean(pushLocalOnly) });
+      state.ideasItems = Array.isArray(res.items) ? res.items : state.ideasItems;
+      state.ideasSync = res.sync || state.ideasSync;
+      renderIdeasList();
+      const pushed = Number(res.pushed || 0);
+      const pulled = Number(res.pulled || 0);
+      setIdeasFeedback(`\u2713 Synced (${pulled} total, ${pushed} pushed). Digest saved to .ideas_inbox.md.`);
+    } catch (err) {
+      setIdeasFeedback(`Sync error: ${err.message}`, true);
+      await loadIdeasLocal(true);
+    } finally {
+      state.ideasSyncing = false;
+      if (btn) { btn.disabled = false; btn.textContent = "\u21BB SYNC"; }
+    }
+  }
+
+  async function openIdeasModal() {
+    const modal = $("#ideasModal");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    refreshIdeaContextChip();
+    setIdeasFeedback("");
+    setIdeasSetupFeedback("");
+    await loadIdeasLocal(true);
+    const titleEl = $("#ideaTitleInput");
+    if (titleEl) titleEl.focus();
+    if (state.ideasSync && state.ideasSync.enabled) {
+      syncIdeasNow(false);
+    }
+  }
+
+  async function submitNewIdea() {
+    const titleEl = $("#ideaTitleInput");
+    const bodyEl = $("#ideaBodyInput");
+    const catEl = $("#ideaCategorySel");
+    const prioEl = $("#ideaPrioritySel");
+    const authorEl = $("#ideaAuthorInput");
+    const attachCtx = $("#ideaAttachCtx") ? $("#ideaAttachCtx").checked : false;
+    const btn = $("#btnAddIdea");
+
+    const title = titleEl ? titleEl.value.trim() : "";
+    const body = bodyEl ? bodyEl.value.trim() : "";
+    if (!title && !body) {
+      setIdeasFeedback("Type a short idea or note first.", true);
+      if (titleEl) titleEl.focus();
+      return;
+    }
+
+    const curSec = typeof getPlaybackPositionSec === "function" ? getPlaybackPositionSec() : 0;
+    const payload = {
+      title,
+      body,
+      category: catEl ? catEl.value : "feature",
+      priority: prioEl ? prioEl.value : "normal",
+      author: authorEl ? authorEl.value.trim() : "",
+      song_slug: attachCtx ? (state.selectedSlug || "") : "",
+      active_tab: attachCtx ? getActiveTabLabel() : "",
+      time_sec: (attachCtx && state.selectedSlug && curSec > 0.2) ? Math.round(curSec * 10) / 10 : null,
+      auto_sync: true,
+    };
+
+    if (btn) btn.disabled = true;
+    setIdeasFeedback("Saving idea...");
+    try {
+      const res = await apiPost("/api/ideas", payload);
+      state.ideasItems = Array.isArray(res.items) ? res.items : state.ideasItems;
+      state.ideasSync = res.sync || state.ideasSync;
+      if (titleEl) titleEl.value = "";
+      if (bodyEl) bodyEl.value = "";
+      state.ideasFilter = "open";
+      $$("[data-ideas-filter]").forEach((b) => b.classList.toggle("active", b.dataset.ideasFilter === "open"));
+      renderIdeasList();
+      if (res.synced) {
+        setIdeasFeedback("\u2713 Saved & synced to private repo!");
+        setVfdLine("IDEAS: Saved & synced note privately.");
+      } else if (res.sync_error) {
+        setIdeasFeedback(`Saved locally (will auto-sync when online): ${res.sync_error}`, true);
+      } else {
+        setIdeasFeedback("\u2713 Saved locally! Link Sync Setup anytime to share.");
+      }
+      if (titleEl) titleEl.focus();
+    } catch (err) {
+      setIdeasFeedback(`Save failed: ${err.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function switchIdeasSetupTab(which) {
+    const isOwner = which === "owner";
+    if ($("#btnIdeasTabFriend")) $("#btnIdeasTabFriend").classList.toggle("active", !isOwner);
+    if ($("#btnIdeasTabOwner")) $("#btnIdeasTabOwner").classList.toggle("active", isOwner);
+    if ($("#ideasSetupFriend")) $("#ideasSetupFriend").classList.toggle("hidden", isOwner);
+    if ($("#ideasSetupOwner")) $("#ideasSetupOwner").classList.toggle("hidden", !isOwner);
+  }
+
+  if ($("#btnOpenIdeas")) $("#btnOpenIdeas").addEventListener("click", openIdeasModal);
+  if ($("#btnCloseIdeas")) $("#btnCloseIdeas").addEventListener("click", () => $("#ideasModal").classList.add("hidden"));
+  if ($("#ideasModal")) {
+    $("#ideasModal").addEventListener("click", (e) => {
+      if (e.target === $("#ideasModal")) $("#ideasModal").classList.add("hidden");
+    });
+  }
+  if ($("#btnIdeasToggleSetup")) {
+    $("#btnIdeasToggleSetup").addEventListener("click", () => {
+      const dr = $("#ideasSetupDrawer");
+      if (dr) dr.classList.toggle("hidden");
+    });
+  }
+  if ($("#btnIdeasSyncNow")) $("#btnIdeasSyncNow").addEventListener("click", () => syncIdeasNow(false));
+  if ($("#btnPushLocalIdeas")) $("#btnPushLocalIdeas").addEventListener("click", () => syncIdeasNow(true));
+  if ($("#btnAddIdea")) $("#btnAddIdea").addEventListener("click", submitNewIdea);
+  if ($("#btnIdeasTabFriend")) $("#btnIdeasTabFriend").addEventListener("click", () => switchIdeasSetupTab("friend"));
+  if ($("#btnIdeasTabOwner")) $("#btnIdeasTabOwner").addEventListener("click", () => switchIdeasSetupTab("owner"));
+
+  for (const inpId of ["#ideaTitleInput", "#ideaBodyInput"]) {
+    const el = $(inpId);
+    if (el) {
+      el.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          submitNewIdea();
+        }
+      });
+    }
+  }
+
+  $$("[data-ideas-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.ideasFilter = btn.dataset.ideasFilter || "open";
+      $$("[data-ideas-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderIdeasList();
+    });
+  });
+
+  if ($("#btnConnectPairCode")) {
+    $("#btnConnectPairCode").addEventListener("click", async () => {
+      const codeEl = $("#ideaPairCodeInput");
+      const nameEl = $("#ideaPairNameInput");
+      const btn = $("#btnConnectPairCode");
+      const pairCode = codeEl ? codeEl.value.trim() : "";
+      if (!pairCode) {
+        setIdeasSetupFeedback("Paste the GHWT-IDEA1.... Pair Code first.", true);
+        return;
+      }
+      btn.disabled = true;
+      setIdeasSetupFeedback("Verifying private repo & syncing...");
+      try {
+        const res = await apiPost("/api/ideas/connect", {
+          pair_code: pairCode,
+          author_name: nameEl ? nameEl.value.trim() : "",
+        });
+        state.ideasItems = Array.isArray(res.items) ? res.items : [];
+        state.ideasSync = res.sync || null;
+        if (codeEl) codeEl.value = "";
+        renderIdeasList();
+        setIdeasSetupFeedback(`\u2713 Connected to ${res.sync?.repo || "private repo"}! Sync survives all future updates.`);
+      } catch (err) {
+        setIdeasSetupFeedback(`Connection failed: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  if ($("#btnSaveOwnerSync")) {
+    $("#btnSaveOwnerSync").addEventListener("click", async () => {
+      const repoEl = $("#ideaOwnerRepoInput");
+      const tokEl = $("#ideaOwnerTokenInput");
+      const nameEl = $("#ideaOwnerNameInput");
+      const btn = $("#btnSaveOwnerSync");
+      btn.disabled = true;
+      setIdeasSetupFeedback("Verifying private repo access...");
+      try {
+        const res = await apiPost("/api/ideas/config", {
+          repo: repoEl ? repoEl.value.trim() : "",
+          token: tokEl ? tokEl.value.trim() : "",
+          author_name: nameEl ? nameEl.value.trim() : "Owner",
+          role: "owner",
+          verify: true,
+          sync_now: true,
+        });
+        state.ideasItems = Array.isArray(res.items) ? res.items : [];
+        state.ideasSync = res.sync || null;
+        if (tokEl) tokEl.value = "";
+        renderIdeasList();
+        setIdeasSetupFeedback(`\u2713 Verified PRIVATE repo ${res.sync?.repo || ""}! You can now generate a Friend Pair Code below.`);
+      } catch (err) {
+        setIdeasSetupFeedback(`Setup failed: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  if ($("#btnGenPairCode")) {
+    $("#btnGenPairCode").addEventListener("click", async () => {
+      const fnameEl = $("#ideaGenFriendName");
+      const ftokEl = $("#ideaGenFriendToken");
+      const outEl = $("#ideaGeneratedPairCode");
+      try {
+        const res = await apiPost("/api/ideas/pair_code", {
+          friend_name: fnameEl ? fnameEl.value.trim() : "Friend",
+          friend_token: ftokEl ? ftokEl.value.trim() : "",
+        });
+        if (outEl) {
+          outEl.value = res.pair_code || "";
+          outEl.classList.remove("hidden");
+        }
+        try {
+          await navigator.clipboard.writeText(res.pair_code || "");
+          setIdeasSetupFeedback("\u2713 Friend Pair Code generated & COPIED to clipboard! DM it privately to your friend.");
+        } catch (_) {
+          if (outEl) { outEl.select(); document.execCommand("copy"); }
+          setIdeasSetupFeedback("\u2713 Friend Pair Code generated below! Copy & DM it privately to your friend.");
+        }
+      } catch (err) {
+        setIdeasSetupFeedback(`Could not generate Pair Code: ${err.message}`, true);
+      }
+    });
+  }
+
+  if ($("#btnDisconnectIdeas")) {
+    $("#btnDisconnectIdeas").addEventListener("click", async () => {
+      try {
+        const res = await apiPost("/api/ideas/disconnect", {});
+        state.ideasSync = res.sync || null;
+        state.ideasItems = Array.isArray(res.items) ? res.items : state.ideasItems;
+        const outEl = $("#ideaGeneratedPairCode");
+        if (outEl) { outEl.value = ""; outEl.classList.add("hidden"); }
+        renderIdeasList();
+        setIdeasSetupFeedback("Disconnected sync (local notes preserved).");
+      } catch (err) {
+        setIdeasSetupFeedback(`Disconnect error: ${err.message}`, true);
+      }
+    });
+  }
+
+  if ($("#ideasList")) {
+    $("#ideasList").addEventListener("click", async (e) => {
+      const jumpBtn = e.target.closest("[data-jump-slug]");
+      if (jumpBtn) {
+        const slug = jumpBtn.dataset.jumpSlug || "";
+        const secRaw = jumpBtn.dataset.jumpSec;
+        if (slug) {
+          $("#ideasModal").classList.add("hidden");
+          await selectSong(slug, true);
+          if (secRaw !== "" && !Number.isNaN(Number(secRaw))) {
+            setTimeout(() => seekToSeconds(Number(secRaw), false), 300);
+          }
+        }
+        return;
+      }
+
+      const toggleReply = e.target.closest("[data-idea-toggle-reply]");
+      if (toggleReply) {
+        const id = toggleReply.dataset.ideaToggleReply;
+        const row = $(`#replyRow_${CSS.escape(id)}`);
+        if (row) {
+          row.classList.toggle("hidden");
+          const inp = row.querySelector("input");
+          if (inp && !row.classList.contains("hidden")) inp.focus();
+        }
+        return;
+      }
+
+      const sendReply = e.target.closest("[data-idea-send-reply]");
+      if (sendReply) {
+        const id = sendReply.dataset.ideaSendReply;
+        const inp = $(`[data-reply-input="${CSS.escape(id)}"]`);
+        const body = inp ? inp.value.trim() : "";
+        if (!body) return;
+        sendReply.disabled = true;
+        try {
+          const author = $("#ideaAuthorInput") ? $("#ideaAuthorInput").value.trim() : "";
+          const res = await apiPost(`/api/ideas/${encodeURIComponent(id)}/comment`, { body, author });
+          state.ideasItems = Array.isArray(res.items) ? res.items : state.ideasItems;
+          renderIdeasList();
+          setIdeasFeedback("\u2713 Reply added!");
+        } catch (err) {
+          setIdeasFeedback(`Reply failed: ${err.message}`, true);
+        } finally {
+          sendReply.disabled = false;
+        }
+        return;
+      }
+
+      const statusBtn = e.target.closest("[data-idea-status]");
+      if (statusBtn) {
+        const id = statusBtn.dataset.ideaStatus;
+        const nextClosed = statusBtn.dataset.nextClosed === "1";
+        statusBtn.disabled = true;
+        try {
+          const res = await apiPost(`/api/ideas/${encodeURIComponent(id)}/status`, { closed: nextClosed });
+          state.ideasItems = Array.isArray(res.items) ? res.items : state.ideasItems;
+          renderIdeasList();
+          setIdeasFeedback(nextClosed ? "\u2713 Marked DONE." : "\u21BA Reopened idea.");
+        } catch (err) {
+          setIdeasFeedback(`Status update failed: ${err.message}`, true);
+        } finally {
+          statusBtn.disabled = false;
+        }
+        return;
+      }
+
+      const delBtn = e.target.closest("[data-idea-del]");
+      if (delBtn) {
+        const id = delBtn.dataset.ideaDel;
+        delBtn.disabled = true;
+        try {
+          const res = await apiPost(`/api/ideas/${encodeURIComponent(id)}/delete`, {});
+          state.ideasItems = Array.isArray(res.items) ? res.items : state.ideasItems;
+          renderIdeasList();
+          setIdeasFeedback("Deleted local note.");
+        } catch (err) {
+          setIdeasFeedback(`Delete failed: ${err.message}`, true);
+        } finally {
+          delBtn.disabled = false;
+        }
+      }
+    });
+
+    $("#ideasList").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target && e.target.matches("[data-reply-input]")) {
+        e.preventDefault();
+        const id = e.target.dataset.replyInput;
+        const sendBtn = $(`[data-idea-send-reply="${CSS.escape(id)}"]`);
+        if (sendBtn) sendBtn.click();
+      }
+    });
+  }
+
   const btnEdSplitPlayhead = $("#btnEdSplitPlayhead");
   if (btnEdSplitPlayhead) btnEdSplitPlayhead.addEventListener("click", editorRazorAtPlayhead);
   const btnEdTrimStart = $("#btnEdTrimStart");
@@ -6772,6 +7589,7 @@
         clearEditorDraft(getEditorKey());
         if (res.chart) {
           state.chartData = res.chart;
+          if (res.timing) state.chartData.timing = res.timing;
           state.chartData.backup_count = rem;
           if (res.chart_updated) state.chartUpdatedAt = res.chart_updated;
           syncEditorFromChart(true);
@@ -6848,6 +7666,7 @@
         });
         if (res.chart) {
           state.chartData = res.chart;
+          if (res.timing) state.chartData.timing = res.timing;
           if (typeof res.backup_count === "number") state.chartData.backup_count = res.backup_count;
           if (res.chart_updated) state.chartUpdatedAt = res.chart_updated;
           syncEditorFromChart(true);
@@ -6859,6 +7678,158 @@
         btnEdRechartRegion.disabled = false;
         btnEdRechartRegion.textContent = origTxt;
       }
+    });
+  }
+
+  // Song Bounds (Before / After Timing) controls
+  function ensureTimingDraftObj() {
+    if (!state.editorTimingDraft) {
+      const t = state.editorTiming || {};
+      state.editorTimingDraft = {
+        lead_in_sec: t.lead_in_sec ?? null,
+        start_trim_sec: Number(t.start_trim_sec || 0),
+        outro_sec: t.outro_sec ?? null,
+        song_end_sec: t.song_end_sec ?? null,
+      };
+    }
+    return state.editorTimingDraft;
+  }
+
+  const inEdLeadIn = $("#edLeadInSec");
+  if (inEdLeadIn) {
+    inEdLeadIn.addEventListener("input", () => {
+      const d = ensureTimingDraftObj();
+      const raw = inEdLeadIn.value.trim();
+      if (raw === "") {
+        d.lead_in_sec = null;
+      } else {
+        const v = parseFloat(raw);
+        if (!Number.isNaN(v) && v >= 0) d.lead_in_sec = Math.min(30, v);
+      }
+      state.editorTimingDirty = true;
+      renderTimingSummary();
+    });
+  }
+
+  const inEdOutro = $("#edOutroSec");
+  if (inEdOutro) {
+    inEdOutro.addEventListener("input", () => {
+      const d = ensureTimingDraftObj();
+      const raw = inEdOutro.value.trim();
+      d.song_end_sec = null; // Typing an outro duration switches from explicit playhead cut to after-last-note mode
+      if (raw === "") {
+        d.outro_sec = null;
+      } else {
+        const v = parseFloat(raw);
+        if (!Number.isNaN(v) && v >= 0) d.outro_sec = Math.min(60, v);
+      }
+      state.editorTimingDirty = true;
+      renderTimingSummary();
+    });
+  }
+
+  const btnEdSetStartTrim = $("#btnEdSetStartTrim");
+  if (btnEdSetStartTrim) {
+    btnEdSetStartTrim.addEventListener("click", () => {
+      if (!state.chartData) return;
+      const d = ensureTimingDraftObj();
+      const pos = Math.max(0, Number(getPlaybackPositionSec().toFixed(2)));
+      d.start_trim_sec = pos;
+      state.editorTimingDirty = true;
+      renderTimingSummary();
+      setVfdLine(`START TRIM SET TO ${fmtMMSSDec(pos)} — CLICK APPLY TIMING TO SAVE.`);
+    });
+  }
+
+  const btnEdClearStartTrim = $("#btnEdClearStartTrim");
+  if (btnEdClearStartTrim) {
+    btnEdClearStartTrim.addEventListener("click", () => {
+      if (!state.chartData) return;
+      const d = ensureTimingDraftObj();
+      d.start_trim_sec = 0;
+      state.editorTimingDirty = true;
+      renderTimingSummary();
+      setVfdLine("START TRIM CLEARED (00:00) — CLICK APPLY TIMING TO SAVE.");
+    });
+  }
+
+  const btnEdSetSongEnd = $("#btnEdSetSongEnd");
+  if (btnEdSetSongEnd) {
+    btnEdSetSongEnd.addEventListener("click", () => {
+      if (!state.chartData) return;
+      const d = ensureTimingDraftObj();
+      const pos = Math.max(1.0, Number(getPlaybackPositionSec().toFixed(2)));
+      const lastNote = Number((state.editorTiming && state.editorTiming.last_note_sec) || 0);
+      if (lastNote > 0 && pos >= lastNote) {
+        // Store cleanly as seconds after last note so note edits stay synced
+        d.outro_sec = Number((pos - lastNote).toFixed(2));
+        d.song_end_sec = null;
+        if (inEdOutro) inEdOutro.value = String(d.outro_sec);
+      } else {
+        // Playhead is before the last note: use explicit song_end_sec cut point
+        d.song_end_sec = pos;
+        d.outro_sec = null;
+        if (inEdOutro) inEdOutro.value = "";
+      }
+      state.editorTimingDirty = true;
+      renderTimingSummary();
+      setVfdLine(`SONG END MARKED AT ${fmtMMSSDec(pos)} — CLICK APPLY TIMING TO SAVE.`);
+    });
+  }
+
+  const btnEdJumpEnd = $("#btnEdJumpEnd");
+  if (btnEdJumpEnd) {
+    btnEdJumpEnd.addEventListener("click", () => {
+      if (!state.chartData) return;
+      const tm = computeLocalTimingPreview(state.editorTiming, state.editorTimingDraft || state.editorTiming);
+      const target = tm
+        ? Math.max(0, Number(tm.last_note_sec || tm.effective_end_sec || 0) - 2.0)
+        : Math.max(0, getEditorTotalSec() - 8.0);
+      seekToSeconds(target, false);
+      const totalSec = getEditorTotalSec();
+      const visibleSec = Math.max(
+        1,
+        ((($("#noteEditorCanvas") && $("#noteEditorCanvas").width) || 1120) - ED_GUTTER_W) / state.editorZoomPxPerSec
+      );
+      state.editorScrollSec = Math.max(0, Math.min(Math.max(0, totalSec - visibleSec * 0.5), target - visibleSec * 0.25));
+      const sc = $("#edScrollRange");
+      if (sc && totalSec > 0) sc.value = String(Math.min(1000, Math.round((state.editorScrollSec / totalSec) * 1000)));
+      setVfdLine(`JUMPED TO SONG END (${fmtMMSSDec(target)}).`);
+    });
+  }
+
+  const btnEdFixTail = $("#btnEdFixTail");
+  if (btnEdFixTail) {
+    btnEdFixTail.addEventListener("click", async () => {
+      if (!state.chartData) return;
+      const d = ensureTimingDraftObj();
+      d.outro_sec = 3.0;
+      d.song_end_sec = null;
+      if (inEdOutro) inEdOutro.value = "3";
+      state.editorTimingDirty = true;
+      renderTimingSummary();
+      await applySongTimingToServer(d);
+    });
+  }
+
+  const btnEdResetTiming = $("#btnEdResetTiming");
+  if (btnEdResetTiming) {
+    btnEdResetTiming.addEventListener("click", async () => {
+      if (!state.chartData) return;
+      const fresh = { lead_in_sec: null, start_trim_sec: 0, outro_sec: null, song_end_sec: null };
+      state.editorTimingDraft = fresh;
+      if (inEdLeadIn) inEdLeadIn.value = "";
+      if (inEdOutro) inEdOutro.value = "";
+      state.editorTimingDirty = true;
+      renderTimingSummary();
+      await applySongTimingToServer(fresh);
+    });
+  }
+
+  const btnEdApplyTiming = $("#btnEdApplyTiming");
+  if (btnEdApplyTiming) {
+    btnEdApplyTiming.addEventListener("click", async () => {
+      await applySongTimingToServer();
     });
   }
 
@@ -6875,13 +7846,25 @@
 
     // Escape closes top-most modal cleanly from anywhere
     if (e.key === "Escape") {
-      for (const mid of ["markerModal", "shortcutsModal", "lanSyncModal", "guideModal", "duplicateModal", "deleteModal"]) {
+      for (const mid of ["markerModal", "shortcutsModal", "ideasModal", "lanSyncModal", "guideModal", "duplicateModal", "deleteModal"]) {
         const el = $(`#${mid}`);
         if (el && !el.classList.contains("hidden")) {
           el.classList.add("hidden");
           return;
         }
       }
+    }
+
+    // Alt+I opens/closes the quick Ideas & Feedback Pad from anywhere
+    if (e.altKey && !e.ctrlKey && !e.metaKey && keyLower === "i") {
+      e.preventDefault();
+      const m = $("#ideasModal");
+      if (m && !m.classList.contains("hidden")) {
+        m.classList.add("hidden");
+      } else {
+        openIdeasModal();
+      }
+      return;
     }
 
     const previewPane = $("#pane-preview");
@@ -7101,6 +8084,7 @@
   // ==================== BOOTSTRAP ====================
   initKnobs();
   refreshAll(false);
+  loadIdeasLocal(true);
   connectLogStream();
   setInterval(() => {
     const qBusy = state.queue && (state.queue.running || (state.queue.pending && state.queue.pending.length > 0));

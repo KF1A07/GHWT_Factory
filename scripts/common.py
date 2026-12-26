@@ -482,6 +482,11 @@ class SongMeta(BaseModel):
     has_chords: bool = False
     has_instruments_midi: bool = False
     instruments_midi_path: Optional[str] = None
+    # Per-song start/end timing bounds (None = automatic defaults: >= 2.5s bar-aligned lead-in, full audio end)
+    lead_in_sec: Optional[float] = None
+    start_trim_sec: float = 0.0
+    outro_sec: Optional[float] = None
+    song_end_sec: Optional[float] = None
 
 
 class ChordItem(BaseModel):

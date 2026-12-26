@@ -43,6 +43,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 
 from scripts.chord_analyzer import strip_download_junk
 from scripts.common import PROJECT_ROOT, SongBlueprint, bootstrap_env, load_config, resolve_paths
+from scripts.midi_editor import compute_song_timing_plan
 
 _ghwt_mod = importlib.import_module("scripts.06_compile_ghwt")
 _inst_mod = importlib.import_module("scripts.02_chart_instruments")
@@ -227,7 +228,7 @@ def export_clone_hero_song(
     config_path: Optional[Path] = None,
     out_root: Optional[Path] = None,
     audio_format: str = "ogg",
-    min_lead_in_sec: float = MIN_LEAD_IN_SECONDS,
+    min_lead_in_sec: Optional[float] = None,
 ) -> Dict[str, object]:
     """Export `ready_to_edit/<slug>/` into a drop-in Clone Hero / YARG song folder."""
     bootstrap_env()
@@ -256,13 +257,28 @@ def export_clone_hero_song(
         info = sf.info(str(song_wav))
         duration_sec = float(info.frames) / float(info.samplerate) if info.samplerate else 0.0
 
-    # Bar-aligned >= 2.5s lead-in padding (same clean runway as GHWT:DE!)
-    pad_ticks, pad_sec, orig_first_sec = _ghwt_mod.compute_lead_in_padding(
-        notes_mid, min_lead_in_sec=min_lead_in_sec
+    # Unified start/end timing plan (respects per-song Note Editor bounds + >= 2.5s default lead-in rule)
+    timing = compute_song_timing_plan(
+        notes_mid,
+        blueprint=blueprint,
+        audio_duration_sec=duration_sec if duration_sec > 0.0 else None,
+        song_work=work_dir,
+        default_min_lead_in_sec=MIN_LEAD_IN_SECONDS,
+        lead_in_override_sec=min_lead_in_sec,
     )
-    total_dur_sec = duration_sec + pad_sec
-    preview_start_ms = _ghwt_mod.detect_preview_start_ms(notes_mid, duration_sec) + int(round(pad_sec * 1000.0))
-    difficulties = estimate_track_difficulties(notes_mid, duration_sec)
+    pad_ticks = int(timing["pad_ticks"])
+    pad_sec = float(timing["pad_sec"])
+    trim_start_tick = int(timing["start_trim_tick"])
+    trim_start_sec = float(timing["start_trim_sec"])
+    target_audio_end_sec = timing["target_audio_end_sec"]
+    midi_cut_end_tick = int(timing["effective_end_tick"]) if timing["end_mode"] != "auto" else None
+    total_dur_sec = float(timing["exported_duration_sec"])
+
+    raw_preview_ms = _ghwt_mod.detect_preview_start_ms(notes_mid, float(timing["effective_end_sec"]))
+    preview_start_ms = max(0, int(round(raw_preview_ms - trim_start_sec * 1000.0 + pad_sec * 1000.0)))
+    max_prev_ms = max(0, int(round((total_dur_sec - 30.0) * 1000.0)))
+    preview_start_ms = min(preview_start_ms, max_prev_ms)
+    difficulties = estimate_track_difficulties(notes_mid, max(1.0, float(timing["effective_end_sec"]) - trim_start_sec))
 
     folder_name = make_clone_hero_folder_name(blueprint.meta.artist, blueprint.meta.title, fallback=slug)
     export_base = out_root if out_root is not None else (paths["exports"] / "Clone_Hero")
@@ -271,8 +287,15 @@ def export_clone_hero_song(
         shutil.rmtree(export_dir)
     export_dir.mkdir(parents=True, exist_ok=True)
 
-    # Write lead-in-shifted MIDI (keeping full UTF-8 accents since Clone Hero renders Unicode cleanly!)
-    _ghwt_mod.prepare_ghwt_midi(notes_mid, export_dir / "notes.mid", pad_ticks=pad_ticks, strip_accents=False)
+    # Write timing-shaped MIDI (keeping full UTF-8 accents since Clone Hero renders Unicode cleanly!)
+    _ghwt_mod.prepare_ghwt_midi(
+        notes_mid,
+        export_dir / "notes.mid",
+        pad_ticks=pad_ticks,
+        strip_accents=False,
+        trim_start_ticks=trim_start_tick,
+        end_tick=midi_cut_end_tick,
+    )
 
     # Write Clone Hero song.ini
     (export_dir / "song.ini").write_text(
@@ -286,7 +309,7 @@ def export_clone_hero_song(
         encoding="utf-8",
     )
 
-    # Stage padded stems + encode OGG Vorbis in parallel across stems (respecting resolved `guitar_source`)
+    # Stage shaped stems + encode OGG Vorbis in parallel across stems (respecting resolved `guitar_source`)
     with tempfile.TemporaryDirectory(prefix="ghwt_ch_") as tmp_s:
         tmp_dir = Path(tmp_s)
         gtr_p = stems_dir / "guitar.wav"
@@ -294,12 +317,24 @@ def export_clone_hero_song(
 
         def _stage_single_and_encode(src_wav: Path, ch_name: str) -> Path:
             dst_w = tmp_dir / f"{ch_name}.wav"
-            _ghwt_mod.prepend_silence_to_wav(src_wav, dst_w, pad_sec=pad_sec)
+            _ghwt_mod.shape_wav_for_export(
+                src_wav,
+                dst_w,
+                pad_sec=pad_sec,
+                trim_start_sec=trim_start_sec,
+                target_end_sec=target_audio_end_sec,
+            )
             return _encode_wav_to_ogg_or_copy(dst_w, export_dir / ch_name, audio_format=audio_format)
 
         def _stage_mix_and_encode(sources: List[Tuple[Path, float]], ch_name: str) -> Path:
             dst_w = tmp_dir / f"{ch_name}.wav"
-            _ghwt_mod.write_mixed_wav_with_lead_in(sources, dst_w, pad_sec=pad_sec)
+            _ghwt_mod.write_mixed_wav_with_lead_in(
+                sources,
+                dst_w,
+                pad_sec=pad_sec,
+                trim_start_sec=trim_start_sec,
+                target_end_sec=target_audio_end_sec,
+            )
             return _encode_wav_to_ogg_or_copy(dst_w, export_dir / ch_name, audio_format=audio_format)
 
         stem_jobs: List[Callable[[], Path]] = []
@@ -333,7 +368,9 @@ def export_clone_hero_song(
     validation["guitar_source"] = resolved_gtr_src
     validation["preview_start_ms"] = preview_start_ms
     validation["lead_in_added_sec"] = round(pad_sec, 3)
-    validation["first_note_sec"] = round(orig_first_sec + pad_sec, 3)
+    validation["first_note_sec"] = float(timing["exported_first_note_sec"])
+    validation["exported_duration_sec"] = round(total_dur_sec, 3)
+    validation["timing"] = timing
     validation["difficulties"] = difficulties
     return validation
 

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import mido
+import soundfile as sf
+import yaml
 
 from scripts.common import (
     PROJECT_ROOT,
@@ -23,12 +26,14 @@ from scripts.common import (
     resolve_paths,
 )
 from scripts.validate_midi import (
+    _build_tick_to_sec_converter,
     extract_chart_for_preview,
     render_review_notes_md,
     validate_midi_file,
 )
 
 MAX_MIDI_BACKUPS = 25
+DEFAULT_MIN_LEAD_IN_SECONDS = 2.5
 
 _PART_TO_TRACK: Dict[str, str] = {
     "guitar": "PART GUITAR",
@@ -578,6 +583,405 @@ def undo_last_midi_edit(
         "ok": True,
         "restored_from": str(latest),
         "backups_remaining": len(remaining),
+        "qa": report.model_dump(),
+        "chart": extract_chart_for_preview(notes_mid),
+    }
+
+
+def _tempo_us_at_tick(mid: mido.MidiFile, target_tick: int) -> int:
+    """Return active MIDI tempo (microseconds per beat) at `target_tick` from Track 0."""
+    tempo_us = 500000
+    if not mid.tracks:
+        return tempo_us
+    abs_t = 0
+    for msg in mid.tracks[0]:
+        abs_t += msg.time
+        if abs_t > target_tick:
+            break
+        if msg.is_meta and msg.type == "set_tempo":
+            tempo_us = int(msg.tempo)
+    return tempo_us
+
+
+def _probe_song_audio_duration(notes_mid_path: Path, song_work: Optional[Path] = None) -> float:
+    """Read source song duration from `stems/song.wav`, falling back to `tempo_meta.json`."""
+    song_wav = notes_mid_path.parent / "stems" / "song.wav"
+    if song_wav.is_file():
+        try:
+            info = sf.info(str(song_wav))
+            if info.samplerate:
+                return float(info.frames) / float(info.samplerate)
+        except Exception:
+            pass
+    if song_work is not None:
+        tmeta_p = song_work / "tempo_meta.json"
+        if tmeta_p.is_file():
+            try:
+                tmeta = json.loads(tmeta_p.read_text(encoding="utf-8"))
+                d = float(tmeta.get("duration_sec") or 0.0)
+                if d > 0.0:
+                    return d
+            except Exception:
+                pass
+    return 0.0
+
+
+def compute_song_timing_plan(
+    notes_mid_path: Path,
+    blueprint: Optional[SongBlueprint] = None,
+    *,
+    audio_duration_sec: Optional[float] = None,
+    song_work: Optional[Path] = None,
+    default_min_lead_in_sec: float = DEFAULT_MIN_LEAD_IN_SECONDS,
+    lead_in_override_sec: Optional[float] = None,
+    start_trim_override_sec: Optional[float] = None,
+    outro_override_sec: Optional[float] = None,
+    song_end_override_sec: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Compute unified start/end timing bounds for Note Editor preview, GHWT:DE compile, and Clone Hero export.
+
+    Respects the project's default `>= 2.5s` bar-aligned lead-in rule whenever `lead_in_sec` is `None` (`AUTO`),
+    while allowing per-song overrides for:
+    - `lead_in_sec`: custom lead-in runway before the first playable note (`0.0` disables extra lead-in)
+    - `start_trim_sec`: trim unwanted dead intro audio/silence from the beginning of the song
+    - `outro_sec`: desired seconds after the last playable note (trims long glitch tails or pads silence)
+    - `song_end_sec`: explicit cut point in source timeline seconds (overrides `outro_sec`)
+    """
+    mid = _load_midi_file(notes_mid_path)
+    tpb = mid.ticks_per_beat or 480
+    tick_to_sec = _build_tick_to_sec_converter(mid)
+    grid = _tempo_grid_from_midi(mid)
+
+    playable_tracks = {"PART GUITAR", "PART BASS", "PART DRUMS", "PART VOCALS"}
+    playable_starts: List[int] = []
+    last_note_end_tick: Optional[int] = None
+    midi_end_tick = 0
+    events_end_tick: Optional[int] = None
+
+    for tr in mid.tracks:
+        tname = _get_track_name(tr).upper()
+        abs_t = 0
+        for msg in tr:
+            abs_t += msg.time
+            if tname == "EVENTS" and msg.is_meta and msg.type == "text":
+                if msg.text.strip().lower() == "[end]":
+                    events_end_tick = abs_t
+            if tname in playable_tracks:
+                if msg.type == "note_on" and msg.velocity > 0:
+                    if (tname == "PART VOCALS" and 36 <= msg.note <= 84) or (
+                        tname != "PART VOCALS" and 60 <= msg.note <= 100
+                    ):
+                        playable_starts.append(abs_t)
+                elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
+                    if (tname == "PART VOCALS" and 36 <= msg.note <= 84) or (
+                        tname != "PART VOCALS" and 60 <= msg.note <= 100
+                    ):
+                        if last_note_end_tick is None or abs_t > last_note_end_tick:
+                            last_note_end_tick = abs_t
+        if abs_t > midi_end_tick:
+            midi_end_tick = abs_t
+
+    playable_starts.sort()
+    first_note_tick: Optional[int] = playable_starts[0] if playable_starts else None
+    first_note_sec = float(tick_to_sec(first_note_tick)) if first_note_tick is not None else 0.0
+    last_note_sec = float(tick_to_sec(last_note_end_tick)) if last_note_end_tick is not None else 0.0
+    midi_end_sec = float(tick_to_sec(events_end_tick if events_end_tick is not None else midi_end_tick))
+
+    raw_audio_dur = float(audio_duration_sec) if (audio_duration_sec is not None and audio_duration_sec > 0.0) else 0.0
+    if raw_audio_dur <= 0.0:
+        raw_audio_dur = _probe_song_audio_duration(notes_mid_path, song_work=song_work)
+    if raw_audio_dur <= 0.0:
+        raw_audio_dur = max(midi_end_sec, last_note_sec, 1.0)
+
+    # Resolve effective settings (explicit override > blueprint.meta > defaults)
+    meta = blueprint.meta if blueprint is not None else None
+    cfg_lead_in = (
+        float(lead_in_override_sec)
+        if lead_in_override_sec is not None
+        else (float(meta.lead_in_sec) if (meta is not None and meta.lead_in_sec is not None) else None)
+    )
+    if cfg_lead_in is not None:
+        cfg_lead_in = max(0.0, min(30.0, cfg_lead_in))
+
+    cfg_start_trim = (
+        float(start_trim_override_sec)
+        if start_trim_override_sec is not None
+        else (float(meta.start_trim_sec or 0.0) if meta is not None else 0.0)
+    )
+    cfg_start_trim = max(0.0, min(max(0.0, raw_audio_dur - 1.0), cfg_start_trim))
+
+    cfg_outro = (
+        float(outro_override_sec)
+        if outro_override_sec is not None
+        else (float(meta.outro_sec) if (meta is not None and meta.outro_sec is not None) else None)
+    )
+    if cfg_outro is not None:
+        cfg_outro = max(0.0, min(60.0, cfg_outro))
+
+    cfg_song_end = (
+        float(song_end_override_sec)
+        if song_end_override_sec is not None
+        else (float(meta.song_end_sec) if (meta is not None and meta.song_end_sec is not None) else None)
+    )
+
+    # 1. Start trim (quantized cleanly to exact MIDI tick so audio & MIDI stay locked < 0.1 ms)
+    if cfg_start_trim <= 1e-4:
+        trim_start_tick = 0
+        actual_trim_start_sec = 0.0
+    else:
+        trim_start_tick = max(0, grid.sec_to_tick(cfg_start_trim))
+        actual_trim_start_sec = float(tick_to_sec(trim_start_tick))
+
+    # First playable note at or after trim_start_tick
+    first_after_trim_tick = next((tk for tk in playable_starts if tk >= trim_start_tick), None)
+    if first_after_trim_tick is not None:
+        post_trim_first_sec: Optional[float] = max(0.0, float(tick_to_sec(first_after_trim_tick)) - actual_trim_start_sec)
+    else:
+        post_trim_first_sec = None
+
+    # 2. Lead-in padding (bar-aligned whole 4/4 bars using the active tempo at start)
+    tempo_us_start = _tempo_us_at_tick(mid, trim_start_tick)
+    bar_ticks = 4 * tpb
+    bar_sec = float(mido.tick2second(bar_ticks, tpb, tempo_us_start))
+    if bar_sec <= 0.1:
+        bar_sec = 2.0
+
+    target_lead_in_sec = float(default_min_lead_in_sec) if cfg_lead_in is None else cfg_lead_in
+    if post_trim_first_sec is None or target_lead_in_sec <= 1e-4 or post_trim_first_sec >= target_lead_in_sec - 1e-4:
+        pad_bars = 0
+        pad_ticks = 0
+        pad_sec = 0.0
+    else:
+        pad_bars = max(1, int(math.ceil((target_lead_in_sec - post_trim_first_sec) / bar_sec)))
+        pad_ticks = pad_bars * bar_ticks
+        pad_sec = float(mido.tick2second(pad_ticks, tpb, tempo_us_start))
+
+    # 3. Song end / outro trim or pad
+    if cfg_song_end is not None:
+        effective_end_sec = max(actual_trim_start_sec + 1.0, float(cfg_song_end))
+        end_mode = "explicit"
+    elif cfg_outro is not None:
+        anchor_end = last_note_sec if (last_note_end_tick is not None and last_note_sec > actual_trim_start_sec) else raw_audio_dur
+        effective_end_sec = max(actual_trim_start_sec + 1.0, anchor_end + cfg_outro)
+        end_mode = "outro"
+    else:
+        effective_end_sec = max(raw_audio_dur, actual_trim_start_sec + 1.0)
+        end_mode = "auto"
+
+    effective_end_tick = max(trim_start_tick + bar_ticks, grid.sec_to_tick(effective_end_sec))
+    target_audio_end_sec: Optional[float] = effective_end_sec if end_mode != "auto" else None
+
+    raw_tail_sec = max(0.0, raw_audio_dur - last_note_sec) if last_note_end_tick is not None else 0.0
+    effective_tail_sec = max(0.0, effective_end_sec - last_note_sec) if last_note_end_tick is not None else 0.0
+    exported_duration_sec = max(0.0, effective_end_sec - actual_trim_start_sec) + pad_sec
+    exported_first_note_sec = (post_trim_first_sec if post_trim_first_sec is not None else 0.0) + pad_sec
+    exported_last_note_sec = (
+        max(0.0, min(effective_end_sec, last_note_sec) - actual_trim_start_sec) + pad_sec
+        if last_note_end_tick is not None
+        else 0.0
+    )
+
+    return {
+        "ticks_per_beat": int(tpb),
+        "bar_sec": round(bar_sec, 3),
+        "audio_duration_sec": round(raw_audio_dur, 3),
+        "midi_end_sec": round(midi_end_sec, 3),
+        "first_note_sec": round(first_note_sec, 3),
+        "last_note_sec": round(last_note_sec, 3),
+        "raw_tail_sec": round(raw_tail_sec, 3),
+        "default_min_lead_in_sec": round(float(default_min_lead_in_sec), 3),
+        "lead_in_sec": round(cfg_lead_in, 3) if cfg_lead_in is not None else None,
+        "lead_in_is_auto": cfg_lead_in is None,
+        "target_lead_in_sec": round(target_lead_in_sec, 3),
+        "start_trim_sec": round(actual_trim_start_sec, 3),
+        "start_trim_tick": int(trim_start_tick),
+        "outro_sec": round(cfg_outro, 3) if cfg_outro is not None else None,
+        "song_end_sec": round(float(cfg_song_end), 3) if cfg_song_end is not None else None,
+        "end_mode": end_mode,
+        "pad_bars": int(pad_bars),
+        "pad_ticks": int(pad_ticks),
+        "pad_sec": round(pad_sec, 3),
+        "effective_end_sec": round(effective_end_sec, 3),
+        "effective_end_tick": int(effective_end_tick),
+        "target_audio_end_sec": round(target_audio_end_sec, 3) if target_audio_end_sec is not None else None,
+        "effective_tail_sec": round(effective_tail_sec, 3),
+        "tail_trimmed_sec": round(max(0.0, raw_audio_dur - effective_end_sec), 3),
+        "tail_padded_sec": round(max(0.0, effective_end_sec - raw_audio_dur), 3),
+        "exported_first_note_sec": round(exported_first_note_sec, 3),
+        "exported_last_note_sec": round(exported_last_note_sec, 3),
+        "exported_duration_sec": round(exported_duration_sec, 3),
+        "tail_glitch_warning": bool(end_mode == "auto" and raw_tail_sec > 6.0),
+    }
+
+
+def get_song_timing(slug: str, config_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Return current & computed song start/end timing plan for `slug`."""
+    cfg = load_config(config_path)
+    cfg_root = config_path.resolve().parent if config_path is not None else PROJECT_ROOT
+    paths = resolve_paths(cfg, root=cfg_root)
+    song_work = paths["work"] / slug
+    notes_mid = paths["ready_to_edit"] / slug / "notes.mid"
+    if not notes_mid.is_file():
+        raise FileNotFoundError(f"MIDI file not found: {notes_mid}")
+
+    blueprint: Optional[SongBlueprint] = None
+    bp_path = song_work / "blueprint.json"
+    if bp_path.is_file():
+        try:
+            blueprint = SongBlueprint.model_validate_json(bp_path.read_text(encoding="utf-8"))
+        except Exception:
+            blueprint = None
+
+    return compute_song_timing_plan(notes_mid, blueprint=blueprint, song_work=song_work)
+
+
+def _rewrite_events_end_markers(mid: mido.MidiFile, end_tick: int) -> None:
+    """Update `[music_end]` and `[end]` in the `EVENTS` track to match `end_tick`, clamping trailing sections."""
+    tpb = mid.ticks_per_beat or 480
+    safe_end = max(4 * tpb, int(end_tick))
+    music_end = max(tpb, safe_end - tpb)
+
+    ev_idx: Optional[int] = None
+    for idx, tr in enumerate(mid.tracks):
+        if _get_track_name(tr).upper() == "EVENTS":
+            ev_idx = idx
+            break
+    if ev_idx is None:
+        return
+
+    src_tr = mid.tracks[ev_idx]
+    kept: List[Tuple[int, int, mido.MetaMessage]] = []
+    has_music_start = False
+    abs_t = 0
+    for order_i, msg in enumerate(src_tr):
+        abs_t += msg.time
+        if msg.is_meta and msg.type in ("track_name", "end_of_track"):
+            continue
+        if msg.is_meta and msg.type == "text":
+            low = msg.text.strip().lower()
+            if low in ("[music_end]", "[end]"):
+                continue
+            if low == "[music_start]":
+                has_music_start = True
+                kept.append((min(abs_t, max(0, music_end - tpb)), order_i, msg.copy(time=0)))
+                continue
+            if low.startswith("[section ") and low.endswith("]"):
+                clamped_t = min(abs_t, max(0, music_end - 120))
+                kept.append((clamped_t, order_i, msg.copy(time=0)))
+                continue
+        kept.append((min(abs_t, music_end), order_i, msg.copy(time=0)))
+
+    if not has_music_start:
+        kept.append((min(tpb, safe_end // 8), -1, mido.MetaMessage("text", text="[music_start]", time=0)))
+    kept.append((music_end, 1_000_000, mido.MetaMessage("text", text="[music_end]", time=0)))
+    kept.append((safe_end, 1_000_001, mido.MetaMessage("text", text="[end]", time=0)))
+    kept.sort(key=lambda item: (item[0], item[1]))
+
+    new_tr = mido.MidiTrack()
+    new_tr.append(mido.MetaMessage("track_name", name="EVENTS", time=0))
+    last_t = 0
+    for tk, _, msg in kept:
+        new_tr.append(msg.copy(time=max(0, tk - last_t)))
+        last_t = tk
+    new_tr.append(mido.MetaMessage("end_of_track", time=0))
+    mid.tracks[ev_idx] = new_tr
+
+
+def update_song_timing(
+    slug: str,
+    *,
+    lead_in_sec: Optional[float] = None,
+    start_trim_sec: float = 0.0,
+    outro_sec: Optional[float] = None,
+    song_end_sec: Optional[float] = None,
+    config_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Persist per-song before/after timing bounds in `blueprint.json` (+ `meta.yaml`) and sync `EVENTS` in `notes.mid`."""
+    cfg = load_config(config_path)
+    cfg_root = config_path.resolve().parent if config_path is not None else PROJECT_ROOT
+    paths = resolve_paths(cfg, root=cfg_root)
+    song_work = paths["work"] / slug
+    ready_dir = paths["ready_to_edit"] / slug
+    notes_mid = ready_dir / "notes.mid"
+    bp_path = song_work / "blueprint.json"
+
+    if not notes_mid.is_file():
+        raise FileNotFoundError(f"MIDI file not found: {notes_mid}")
+    if not bp_path.is_file():
+        raise FileNotFoundError(f"Blueprint file not found: {bp_path}")
+
+    def _opt_nonneg(val: Any, name: str, upper: float) -> Optional[float]:
+        if val is None or val == "":
+            return None
+        try:
+            f = float(val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a number or null.") from exc
+        if math.isnan(f) or math.isinf(f) or f < 0.0 or f > upper:
+            raise ValueError(f"{name} must be between 0 and {upper:g} seconds.")
+        return round(f, 3)
+
+    clean_lead_in = _opt_nonneg(lead_in_sec, "lead_in_sec", 30.0)
+    clean_start_trim = _opt_nonneg(start_trim_sec, "start_trim_sec", 3600.0) or 0.0
+    clean_outro = _opt_nonneg(outro_sec, "outro_sec", 60.0)
+    clean_song_end = _opt_nonneg(song_end_sec, "song_end_sec", 7200.0)
+
+    if clean_song_end is not None and clean_song_end <= clean_start_trim + 1.0:
+        raise ValueError("song_end_sec must be at least 1.0 second after start_trim_sec.")
+
+    blueprint = SongBlueprint.model_validate_json(bp_path.read_text(encoding="utf-8"))
+    raw_audio_dur = _probe_song_audio_duration(notes_mid, song_work=song_work)
+    if raw_audio_dur > 1.0 and clean_start_trim >= raw_audio_dur - 1.0:
+        raise ValueError(f"start_trim_sec ({clean_start_trim:.2f}s) must be less than audio duration ({raw_audio_dur:.2f}s).")
+
+    blueprint.meta.lead_in_sec = clean_lead_in
+    blueprint.meta.start_trim_sec = clean_start_trim
+    blueprint.meta.outro_sec = clean_outro
+    blueprint.meta.song_end_sec = clean_song_end
+
+    # Atomically write blueprint.json
+    tmp_bp = bp_path.with_suffix(".json.tmp")
+    tmp_bp.write_text(blueprint.model_dump_json(indent=2), encoding="utf-8")
+    tmp_bp.replace(bp_path)
+
+    # Also mirror into inbox/<slug>/meta.yaml if it exists so a future Stage 00 intake keeps timing intact
+    meta_yaml = paths["inbox"] / slug / "meta.yaml"
+    if meta_yaml.is_file():
+        try:
+            m_obj = yaml.safe_load(meta_yaml.read_text(encoding="utf-8")) or {}
+            if isinstance(m_obj, dict):
+                for k, v in (
+                    ("lead_in_sec", clean_lead_in),
+                    ("start_trim_sec", clean_start_trim if clean_start_trim > 0.0 else None),
+                    ("outro_sec", clean_outro),
+                    ("song_end_sec", clean_song_end),
+                ):
+                    if v is None:
+                        m_obj.pop(k, None)
+                    else:
+                        m_obj[k] = v
+                meta_yaml.write_text(yaml.safe_dump(m_obj, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        except Exception:
+            pass
+
+    plan = compute_song_timing_plan(notes_mid, blueprint=blueprint, song_work=song_work)
+
+    # Backup notes.mid and sync EVENTS [music_end] / [end] so REAPER & Note Editor reflect the updated end time
+    backup_path = backup_notes_mid(slug, paths)
+    mid = _load_midi_file(notes_mid)
+    _rewrite_events_end_markers(mid, plan["effective_end_tick"])
+    tmp_mid = notes_mid.with_suffix(".mid.tmp")
+    mid.save(str(tmp_mid))
+    tmp_mid.replace(notes_mid)
+
+    report = _validate_and_refresh_outputs(slug, cfg, paths, config_path=config_path)
+    updated_plan = compute_song_timing_plan(notes_mid, blueprint=blueprint, song_work=song_work)
+
+    return {
+        "ok": True,
+        "timing": updated_plan,
+        "backup_path": str(backup_path) if backup_path else None,
+        "backups_remaining": len(list_midi_backups(slug, paths)),
         "qa": report.model_dump(),
         "chart": extract_chart_for_preview(notes_mid),
     }

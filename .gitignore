@@ -23,6 +23,9 @@ OTHER/
 .update_backups/
 .update_source
 .update_state.json
+.ideas_sync.json
+.ideas_local.json
+.ideas_inbox.md
 .claude/
 *.log
 *.tmp
